@@ -954,6 +954,9 @@ async function toolSwitchTab({ tabId }) {
 
 async function toolNewWindow({ url, incognito = false }) {
   if (url) await assertUrlAllowed(url);
+  if (incognito && !(await chrome.extension.isAllowedIncognitoAccess())) {
+    throw new Error('Incognito access is off for Tandem. Enable "Allow in Incognito" at chrome://extensions to use incognito windows.');
+  }
   const win = await chrome.windows.create({ url: url || undefined, incognito, focused: true });
   const tab = win.tabs?.[0];
   return JSON.stringify({ windowId: win.id, tabId: tab?.id, url: tab?.url });
@@ -1524,11 +1527,12 @@ async function toolSaveMhtml({ tabId } = {}) {
       chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve(mhtmlData)
     )
   );
-  const bytes = new Uint8Array(data);
+  // saveAsMHTML yields a Blob, not an ArrayBuffer
+  const bytes = new Uint8Array(await data.arrayBuffer());
   let binary = "";
   for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
   const base64 = btoa(binary);
-  return JSON.stringify({ mimeType: "multipart/related", data: base64, url: tab.url, title: tab.title, size: data.byteLength });
+  return JSON.stringify({ mimeType: "multipart/related", data: base64, url: tab.url, title: tab.title, size: bytes.byteLength });
 }
 
 // ============================================================================
@@ -1587,13 +1591,16 @@ async function toolGetDom({ tabId } = {}) {
   });
 }
 
+// Browser.getVersion isn't exposed to chrome.debugger tab sessions, so read it from the worker's navigator
 async function toolGetVersion() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  const tabId = tabs[0]?.id;
-  if (!tabId) throw new Error("No active tab to attach debugger");
-  return await _withDebugger(tabId, async (target) => {
-    const info = await cdpSend(target, "Browser.getVersion");
-    return JSON.stringify(info);
+  const { fullVersionList = [], platform, platformVersion, architecture } =
+    await navigator.userAgentData.getHighEntropyValues(["fullVersionList", "platformVersion", "architecture"]);
+  const brand = fullVersionList.find(b => /Chrome|Chromium/.test(b.brand)) || fullVersionList[0];
+  return JSON.stringify({
+    product: brand ? `${brand.brand}/${brand.version}` : undefined,
+    userAgent: navigator.userAgent,
+    platform, platformVersion, architecture,
+    extensionVersion: chrome.runtime.getManifest().version,
   });
 }
 
@@ -1716,12 +1723,17 @@ async function toolWatchIdle({ detectionIntervalSeconds = 60, action = "query" }
 
 async function toolGetSecurityState({ tabId } = {}) {
   const tab = await getTabById(tabId);
-  return await _withDebugger(tab.id, async (target) => {
-    await cdpSend(target, "Security.enable");
-    const state = await cdpSend(target, "Security.getSecurityState");
-    await cdpSend(target, "Security.disable");
-    return JSON.stringify(state);
+  // The Security domain isn't exposed to chrome.debugger, so report what the page itself can see
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: () => ({
+      url: location.href,
+      protocol: location.protocol,
+      isSecureContext: window.isSecureContext,
+      mixedContent: [...document.querySelectorAll("img[src^='http:'],script[src^='http:'],link[href^='http:'],iframe[src^='http:']")].length,
+    }),
   });
+  return JSON.stringify({ securityState: result.protocol === "https:" && result.isSecureContext ? "secure" : "insecure", ...result });
 }
 
 async function toolListFonts() {
@@ -1774,12 +1786,24 @@ async function toolGetComputedStyles({ selector, tabId } = {}) {
 async function toolGetPageIssues({ tabId } = {}) {
   const tab = await getTabById(tabId);
   const issues = [];
-  return await _withDebugger(tab.id, async (target) => {
-    await cdpSend(target, "Audits.enable");
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    await cdpSend(target, "Audits.disable");
-    return JSON.stringify({ note: "Issues are event-driven. Trigger page interactions after calling to capture runtime issues.", url: tab.url, issues });
-  });
+  const onEvent = (source, method, params) => {
+    if (source.tabId === tab.id && method === "Audits.issueAdded" && issues.length < 200) {
+      const { code, details } = params.issue;
+      issues.push({ code, details });
+    }
+  };
+  chrome.debugger.onEvent.addListener(onEvent);
+  try {
+    return await _withDebugger(tab.id, async (target) => {
+      // Audits.enable replays issues already reported for the page
+      await cdpSend(target, "Audits.enable");
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      await cdpSend(target, "Audits.disable");
+      return JSON.stringify({ url: tab.url, issues });
+    });
+  } finally {
+    chrome.debugger.onEvent.removeListener(onEvent);
+  }
 }
 
 async function toolQueryAccessibility({ role, name, tabId } = {}) {
@@ -1787,9 +1811,11 @@ async function toolQueryAccessibility({ role, name, tabId } = {}) {
   const tab = await getTabById(tabId);
   return await _withDebugger(tab.id, async (target) => {
     await cdpSend(target, "Accessibility.enable");
-    const params = {};
-    if (role) params.role = { type: "string", value: role };
-    if (name) params.name = { type: "string", value: name };
+    // queryAXTree requires a root node; search from the document.
+    const { root } = await cdpSend(target, "DOM.getDocument", { depth: 0 });
+    const params = { backendNodeId: root.backendNodeId };
+    if (role) params.role = role;
+    if (name) params.accessibleName = name;
     const { nodes } = await cdpSend(target, "Accessibility.queryAXTree", params);
     await cdpSend(target, "Accessibility.disable");
     return JSON.stringify(nodes.map(n => ({
@@ -1898,7 +1924,6 @@ async function toolDoubleClick({ selector, tabId } = {}) {
     await cdpSend(target, 'Input.dispatchMouseEvent', { ...b, type: 'mouseReleased', clickCount: 1 });
     await cdpSend(target, 'Input.dispatchMouseEvent', { ...b, type: 'mousePressed', clickCount: 2 });
     await cdpSend(target, 'Input.dispatchMouseEvent', { ...b, type: 'mouseReleased', clickCount: 2 });
-    await cdpSend(target, 'Input.dispatchMouseEvent', { ...b, type: 'dblclick', clickCount: 2 });
     return `Double-clicked ${selector}`;
   });
 }
@@ -1926,13 +1951,29 @@ async function toolDragDrop({ sourceSelector, targetSelector, targetX, targetY, 
       const c = await _getElementCenter(target, targetSelector);
       tx = c.cx; ty = c.cy;
     } else { tx = targetX; ty = targetY; }
-    await cdpSend(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x: sx, y: sy, clickCount: 1 });
-    for (let i = 1; i <= 3; i++) {
-      await cdpSend(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: sx + (tx - sx) * i / 4, y: sy + (ty - sy) * i / 4, buttons: 1 });
+    // Synthetic mouse moves don't start native HTML5 drags; intercept the drag and replay it as drag events.
+    let dragData = null;
+    const onDrag = (source, method, params) => {
+      if (source.tabId === tab.id && method === 'Input.dragIntercepted') dragData = params.data;
+    };
+    chrome.debugger.onEvent.addListener(onDrag);
+    try {
+      await cdpSend(target, 'Input.setInterceptDrags', { enabled: true });
+      await cdpSend(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x: sx, y: sy, clickCount: 1 });
+      for (let i = 1; i <= 3; i++) {
+        await cdpSend(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', x: sx + (tx - sx) * i / 4, y: sy + (ty - sy) * i / 4, buttons: 1 });
+      }
+      await cdpSend(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', x: tx, y: ty, buttons: 1 });
+      if (dragData) {
+        for (const type of ['dragEnter', 'dragOver', 'drop']) {
+          await cdpSend(target, 'Input.dispatchDragEvent', { type, x: tx, y: ty, data: dragData });
+        }
+      }
+      await cdpSend(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x: tx, y: ty, clickCount: 1 });
+    } finally {
+      chrome.debugger.onEvent.removeListener(onDrag);
     }
-    await cdpSend(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: tx, y: ty, buttons: 1 });
-    await cdpSend(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x: tx, y: ty, clickCount: 1 });
-    return `Dragged from ${sourceSelector} to ${targetSelector || `(${tx}, ${ty})`}`;
+    return `Dragged from ${sourceSelector} to ${targetSelector || `(${tx}, ${ty})`}${dragData ? ' (HTML5 drag)' : ''}`;
   });
 }
 
@@ -1940,11 +1981,23 @@ async function toolDialogHandle({ tabId, accept = true, promptText } = {}) {
   const tab = await getTabById(tabId);
   return await _withDebugger(tab.id, async (target) => {
     try {
+      // A fresh debugger session only sees an open dialog once the Page domain is enabled
+      await cdpSend(target, 'Page.enable');
       await cdpSend(target, 'Page.handleJavaScriptDialog', { accept, promptText: promptText || '' });
       return `Dialog ${accept ? 'accepted' : 'dismissed'}`;
     } catch (err) {
-      if (/dialog/i.test(err.message)) return 'No dialog was open';
-      throw err;
+      if (!/dialog/i.test(err.message)) throw err;
+      // CDP can't see a dialog that opened before attach, so pre-answer the next one instead
+      const answer = JSON.stringify({ accept, promptText: promptText ?? '' });
+      await cdpSend(target, 'Runtime.evaluate', { expression: `(() => {
+        const a = ${answer};
+        const restore = { alert: window.alert, confirm: window.confirm, prompt: window.prompt };
+        const once = (fn) => (...args) => { Object.assign(window, restore); return fn(...args); };
+        window.alert = once(() => undefined);
+        window.confirm = once(() => a.accept);
+        window.prompt = once(() => (a.accept ? a.promptText : null));
+      })()` });
+      return `No dialog was open; the next alert/confirm/prompt in this tab will be ${accept ? 'accepted' : 'dismissed'} automatically`;
     }
   });
 }
@@ -1968,13 +2021,15 @@ async function toolGetAllCookies({ tabId, domain } = {}) {
   });
 }
 
-async function toolSetCookie({ tabId, name, value, domain, path, secure, httpOnly, sameSite, expirationDate } = {}) {
+async function toolSetCookie({ tabId, name, value, url, domain, path, secure, httpOnly, sameSite, expirationDate } = {}) {
   if (!name) throw new Error('name is required');
   if (value == null) throw new Error('value is required');
   const tid = await _getAnyTabId(tabId);
   return await _withDebugger(tid, async (target) => {
     const cookie = { name, value, path: path || '/', secure: secure || false, httpOnly: httpOnly || false, sameSite: sameSite || 'Lax' };
+    // CDP requires url or domain; fall back to the tab's own URL
     if (domain) cookie.domain = domain;
+    else cookie.url = url || (await chrome.tabs.get(tid)).url;
     if (expirationDate) cookie.expires = expirationDate;
     await cdpSend(target, 'Network.setCookies', { cookies: [cookie] });
     return `Set cookie ${name}${domain ? ' for ' + domain : ''}`;
@@ -1996,7 +2051,10 @@ async function toolDeleteCookies({ tabId, name, domain, url } = {}) {
 async function toolCookies({ action = "get", ...args } = {}) {
   if (action === "get") {
     await assertTabAllowed(args.tabId ?? null);
-    return await toolGetCookies(args);
+    if (args.url) await assertUrlAllowed(args.url);
+    const urls = args.urls ?? (args.url ? [args.url] : undefined);
+    const raw = JSON.parse(await toolGetCookies({ ...args, urls }));
+    return JSON.stringify(args.name ? raw.filter(c => c.name === args.name) : raw);
   }
   if (action === "get_all") {
     const tabId = await _getAnyTabId(args.tabId);
@@ -2083,15 +2141,27 @@ async function toolUserAgent({ tabId, userAgent, timezoneId, locale, reset } = {
   });
 }
 
-async function toolInjectScript({ tabId, script, worldName } = {}) {
+// Page.addScriptToEvaluateOnNewDocument dies with the debugger session (every tool detaches),
+// so keep the scripts here and replay them on each top-frame commit of the tab.
+// shortcut: runs at commit via Runtime.evaluate, not strictly before page scripts; worldName is ignored.
+const injectedScripts = new Map(); // tabId -> [source]
+
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
+  const scripts = injectedScripts.get(tabId);
+  if (frameId !== 0 || !scripts?.length) return;
+  _withDebugger(tabId, async (target) => {
+    for (const expression of scripts) await cdpSend(target, 'Runtime.evaluate', { expression });
+  }).catch(() => {});
+});
+chrome.tabs.onRemoved.addListener((tabId) => injectedScripts.delete(tabId));
+
+async function toolInjectScript({ tabId, script } = {}) {
   if (!script) throw new Error('script is required');
   const tab = await getTabById(tabId);
-  return await _withDebugger(tab.id, async (target) => {
-    const { identifier } = await cdpSend(target, 'Page.addScriptToEvaluateOnNewDocument', {
-      source: script, worldName: worldName || 'main',
-    });
-    return JSON.stringify({ scriptId: identifier, message: 'Script will run on every new document load in this tab' });
-  });
+  const scripts = injectedScripts.get(tab.id) || [];
+  scripts.push(script);
+  injectedScripts.set(tab.id, scripts);
+  return JSON.stringify({ scriptId: String(scripts.length), message: 'Script will run on every new document load in this tab (until the tab closes or the extension restarts)' });
 }
 
 async function toolBlockUrls({ tabId, patterns, reset } = {}) {

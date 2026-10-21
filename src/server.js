@@ -988,7 +988,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "browser_dialog_handle",
-      description: "Accept or dismiss the currently-open JavaScript dialog (alert, confirm, or prompt). Call immediately after an action that triggers a dialog. Returns gracefully if no dialog is open.",
+      description: "Pre-answer the next JavaScript dialog (alert, confirm, or prompt) in a tab: call BEFORE the action that triggers it. A dialog that is already showing usually can't be seen by the debugger and blocks the tab until the user closes it.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       inputSchema: {
         type: "object",
@@ -1023,7 +1023,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "browser_inject_script",
-      description: "Inject a JavaScript snippet that runs at document start on every new page load in a tab. Returns a scriptId for removal. Useful for monitoring, patching globals, or disabling analytics.",
+      description: "Inject a JavaScript snippet that runs (in the page's main world) on every new page load in a tab, from the next navigation on, until the tab closes or the extension restarts. Runs at navigation commit, so very early page scripts may run first. Useful for monitoring, patching globals, or disabling analytics.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       inputSchema: {
         type: "object",

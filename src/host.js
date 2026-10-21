@@ -195,6 +195,10 @@ function summarizeMessage(msg) {
   if (safe.result && typeof safe.result === "string" && safe.result.length > 200) {
     safe.result = `[${safe.result.length} bytes]`;
   }
+  // Tool responses carry page data, cookies and bookmarks in result.content — never log it in full
+  if (safe.result && typeof safe.result.content === "string" && safe.result.content.length > 200) {
+    safe.result = { ...safe.result, content: `[${safe.result.content.length} bytes]` };
+  }
   return JSON.stringify(safe);
 }
 
@@ -230,8 +234,9 @@ process.stdin.on("data", (chunk) => {
   stdinBuffer = Buffer.concat([stdinBuffer, chunk]);
   while (stdinBuffer.length >= 4) {
     const len = stdinBuffer.readUInt32LE(0);
-    if (len > 1_048_576) {
-      log(`Oversized message (${len} bytes) — Chrome native messaging cap is 1MB. Exiting.`);
+    // Chrome → host messages may be up to 64 MiB (the 1 MB cap only applies host → Chrome)
+    if (len > 64 * 1024 * 1024) {
+      log(`Oversized message (${len} bytes) — Chrome native messaging cap is 64MiB. Exiting.`);
       process.exit(1);
     }
     if (stdinBuffer.length < 4 + len) break;
@@ -405,6 +410,8 @@ function connectToMcpServer(attempt = 1) {
           }
           void handleMcpMessage(clientId, msg).catch((e) => {
             log(`Client ${clientId}: handler error:`, e.message);
+            // Without a reply the MCP call hangs until the client gives up
+            if (msg.type === "tool_request") respondToolError(clientId, msg.id, e.message);
           });
         } catch (e) {
           log("Failed to parse MCP message:", e.message);
