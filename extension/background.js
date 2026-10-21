@@ -709,15 +709,7 @@ async function toolExecuteScript({ code, tabId }) {
 }
 
 async function _executeWithDebugger(tabId, code) {
-  const target = { tabId };
-
-  await new Promise((resolve, reject) =>
-    chrome.debugger.attach(target, "1.3", () =>
-      chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()
-    )
-  );
-
-  try {
+  return await _withDebugger(tabId, async (target) => {
     // TOCTOU re-check: tab URL may have changed (meta-refresh, JS redirect)
     // between the caller's assertTabAllowed and now. Re-verify after attach
     // so we don't run JS on a freshly-blocklisted page.
@@ -741,9 +733,7 @@ async function _executeWithDebugger(tabId, code) {
       throw new Error(`Result exceeds 50KB (${value.length} bytes) — narrow your query or return a subset of the data.`);
     }
     return value;
-  } finally {
-    await new Promise(resolve => chrome.debugger.detach(target, resolve));
-  }
+  });
 }
 
 async function toolBatchExecute({ tabIds, code, concurrency = 8 }) {
@@ -1161,17 +1151,38 @@ async function toolTabGroup({ action = "list", ...args } = {}) {
 // CDP Tools (debugger permission)
 // ============================================================================
 
+// CDP emulation overrides vanish on detach, so tabs with active overrides keep the debugger attached.
+const activeOverrides = new Map(); // tabId -> Set of browser_emulation actions in effect
+const attachedTabs = new Set();
+chrome.debugger.onDetach.addListener(({ tabId }) => {
+  attachedTabs.delete(tabId);
+  activeOverrides.delete(tabId);
+});
+
+function _setOverride(tabId, action, on) {
+  const actions = activeOverrides.get(tabId) ?? new Set();
+  on ? actions.add(action) : actions.delete(action);
+  actions.size ? activeOverrides.set(tabId, actions) : activeOverrides.delete(tabId);
+}
+
 async function _withDebugger(tabId, fn) {
   const target = { tabId };
-  await new Promise((resolve, reject) =>
-    chrome.debugger.attach(target, "1.3", () =>
-      chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()
-    )
-  );
+  if (!attachedTabs.has(tabId)) {
+    await new Promise((resolve, reject) =>
+      chrome.debugger.attach(target, "1.3", () =>
+        chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()
+      )
+    );
+  }
   try {
     return await fn(target);
   } finally {
-    await new Promise(resolve => chrome.debugger.detach(target, resolve));
+    if (activeOverrides.has(tabId)) {
+      attachedTabs.add(tabId);
+    } else {
+      attachedTabs.delete(tabId);
+      await new Promise(resolve => chrome.debugger.detach(target, resolve));
+    }
   }
 }
 
@@ -2177,12 +2188,19 @@ async function toolBlockUrls({ tabId, patterns, reset } = {}) {
 
 async function toolEmulation({ action = "device", ...args } = {}) {
   await assertTabAllowed(args.tabId ?? null);
-  if (action === "device") return await toolDeviceEmulate(args);
-  if (action === "network") return await toolNetworkConditions(args);
-  if (action === "geolocation") return await toolGeolocation(args);
-  if (action === "user_agent") return await toolUserAgent(args);
-  if (action === "block_urls") return await toolBlockUrls(args);
-  throw new Error("Invalid action. Use device, network, geolocation, user_agent, or block_urls.");
+  const run = { device: toolDeviceEmulate, network: toolNetworkConditions, geolocation: toolGeolocation,
+    user_agent: toolUserAgent, block_urls: toolBlockUrls }[action];
+  if (!run) throw new Error("Invalid action. Use device, network, geolocation, user_agent, or block_urls.");
+  const tabId = (await getTabById(args.tabId)).id;
+  const wasActive = activeOverrides.get(tabId)?.has(action) ?? false;
+  _setOverride(tabId, action, !args.reset); // before running, so _withDebugger keeps (or drops) the session
+  try {
+    return await run({ ...args, tabId });
+  } catch (e) {
+    _setOverride(tabId, action, wasActive);
+    if (!activeOverrides.has(tabId) && attachedTabs.delete(tabId)) await chrome.debugger.detach({ tabId }).catch(() => {});
+    throw e;
+  }
 }
 
 async function toolGetElementInfo({ selector, tabId } = {}) {

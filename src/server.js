@@ -561,17 +561,20 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "browser_history",
-      description: "Search recent Chrome history or return history stats. Actions: search, recent, stats.",
+      description: "Read the user's Chrome browsing history (read-only). Set action to one of:\n" +
+        "- search: pages whose title or URL contains `query`. Optional startTime/endTime (ISO 8601), maxResults (default 100). Example: {action:\"search\", query:\"github\"}\n" +
+        "- recent: pages visited in the last `hours` hours (default 24), newest first. Example: {action:\"recent\", hours:2}\n" +
+        "- stats: top domains and date range of all history. No other params.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["search", "recent", "stats"], description: "History operation (default: search)" },
-          query: { type: "string", description: "Search text for action:search" },
-          startTime: { type: "string", description: "ISO 8601 start date for search" },
-          endTime: { type: "string", description: "ISO 8601 end date for search" },
-          hours: { type: "number", description: "Hours back for action:recent (default 24)" },
-          maxResults: { type: "number", description: "Max results" }
+          action: { type: "string", enum: ["search", "recent", "stats"], description: "What to do (default: search)" },
+          query: { type: "string", description: "search: text to match in title or URL" },
+          startTime: { type: "string", description: "search: only visits after this ISO 8601 date" },
+          endTime: { type: "string", description: "search: only visits before this ISO 8601 date" },
+          hours: { type: "number", description: "recent: how many hours back (default 24)" },
+          maxResults: { type: "number", description: "search/recent: max results" }
         }
       }
     },
@@ -583,17 +586,22 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "browser_tab_group",
-      description: "List, create, update, or move Chrome tab groups. Actions: list, create, update, move.",
+      description: "Manage Chrome tab groups (the colored labels on tabs). Set action to one of:\n" +
+        "- list: all groups with their id, title, color and tabs. No other params.\n" +
+        "- create: put tabs into a new group. Needs tabIds; optional title, color (default blue). Returns groupId. Example: {action:\"create\", tabIds:[12,13], title:\"Research\", color:\"green\"}\n" +
+        "- update: rename, recolor or collapse a group. Needs groupId plus any of title, color, collapsed.\n" +
+        "- move: add tabs to an existing group. Needs tabIds and groupId.\n" +
+        "Get tab IDs from browser_get_tabs and group IDs from action:list.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["list", "create", "update", "move"], description: "Tab group operation (default: list)" },
-          tabIds: { type: "array", items: { type: "number" }, description: "Tab IDs for create/move" },
-          groupId: { type: "number", description: "Group ID for update/move" },
-          title: { type: "string", description: "Group title" },
-          color: { type: "string", enum: ["grey","blue","red","yellow","green","pink","purple","cyan","orange"] },
-          collapsed: { type: "boolean" }
+          action: { type: "string", enum: ["list", "create", "update", "move"], description: "What to do (default: list)" },
+          tabIds: { type: "array", items: { type: "number" }, description: "create/move: tab IDs to group" },
+          groupId: { type: "number", description: "update/move: the group's ID" },
+          title: { type: "string", description: "create/update: group title" },
+          color: { type: "string", enum: ["grey","blue","red","yellow","green","pink","purple","cyan","orange"], description: "create/update: group color" },
+          collapsed: { type: "boolean", description: "update: true to collapse the group" }
         }
       }
     },
@@ -677,17 +685,20 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "browser_storage",
-      description: "Read extension storage, inspect page storage, or clear origin storage. Actions: read_extension, inspect_page, clear_origin.",
+      description: "Web storage. Set action to one of:\n" +
+        "- inspect_page: read a web page's localStorage (store:\"local\", default) or sessionStorage (store:\"session\"). Optional tabId. Example: {action:\"inspect_page\", store:\"session\"}\n" +
+        "- clear_origin: DELETES stored data for the tab's site (origin). Optional storageTypes, any of: cookies, local_storage, session_storage, indexeddb, cache_storage, service_workers, file_systems (default: local_storage, session_storage, cache_storage, indexeddb). Only use when the user asked.\n" +
+        "- read_extension: read Tandem's own extension storage (not a web page's). Optional keys, area (local or sync). Default action.",
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["read_extension", "inspect_page", "clear_origin"], description: "Storage operation" },
-          tabId: { type: "number" },
-          keys: { type: "array", items: { type: "string" }, description: "Extension storage keys for read_extension" },
-          area: { type: "string", enum: ["local", "sync"], description: "Extension storage area (default: local)" },
-          store: { type: "string", enum: ["local", "session"], description: "Page storage area for inspect_page" },
-          storageTypes: { type: "array", items: { type: "string" }, description: "Origin storage types for clear_origin" }
+          action: { type: "string", enum: ["read_extension", "inspect_page", "clear_origin"], description: "What to do (default: read_extension)" },
+          tabId: { type: "number", description: "inspect_page/clear_origin: tab whose site to use (default: agent tab)" },
+          keys: { type: "array", items: { type: "string" }, description: "read_extension: keys to read (default: all)" },
+          area: { type: "string", enum: ["local", "sync"], description: "read_extension: storage area (default: local)" },
+          store: { type: "string", enum: ["local", "session"], description: "inspect_page: localStorage or sessionStorage (default: local)" },
+          storageTypes: { type: "array", items: { type: "string", enum: ["cookies", "local_storage", "session_storage", "indexeddb", "cache_storage", "service_workers", "file_systems"] }, description: "clear_origin: what to delete" }
         }
       }
     },
@@ -705,19 +716,23 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "browser_session",
-      description: "Save/restore named tab sessions or list/restore recently closed Chrome sessions. Actions: save, restore_saved, recent, restore_recent.",
+      description: "Save and reopen sets of tabs. Set action to one of:\n" +
+        "- save: store the URLs of open tabs under `name` (default \"default\"). Limit with windowId or tabIds; without them it saves ALL tabs in all windows. Example: {action:\"save\", name:\"work\", windowId:5}\n" +
+        "- restore_saved: reopen the tabs saved under `name`. newWindow:true opens them in a new window. Example: {action:\"restore_saved\", name:\"work\"}\n" +
+        "- recent: list recently closed tabs and windows with their sessionId. Optional maxResults (max 25).\n" +
+        "- restore_recent: reopen one recently closed tab or window. Needs sessionId from action:recent.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["save", "restore_saved", "recent", "restore_recent"], description: "Session operation" },
-          name: { type: "string", description: "Saved session name" },
-          newWindow: { type: "boolean", description: "Restore saved session into a new window" },
-          windowId: { type: "number", description: "Only save tabs in this window" },
-          tabIds: { type: "array", items: { type: "number" }, description: "Only save these tabs" },
-          includeSensitive: { type: "boolean", description: "Include blocklisted URLs while saving" },
-          maxResults: { type: "number", description: "Max recently closed entries" },
-          sessionId: { type: "string", description: "Recently closed session ID" }
+          action: { type: "string", enum: ["save", "restore_saved", "recent", "restore_recent"], description: "What to do (default: save)" },
+          name: { type: "string", description: "save/restore_saved: session name (default \"default\")" },
+          newWindow: { type: "boolean", description: "restore_saved: open in a new window" },
+          windowId: { type: "number", description: "save: only tabs in this window" },
+          tabIds: { type: "array", items: { type: "number" }, description: "save: only these tabs" },
+          includeSensitive: { type: "boolean", description: "save: also save blocklisted URLs (default false)" },
+          maxResults: { type: "number", description: "recent: max entries (default 10, max 25)" },
+          sessionId: { type: "string", description: "restore_recent: sessionId from action:recent" }
         }
       }
     },
@@ -729,14 +744,17 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "browser_reading_list",
-      description: "Get, add, or remove Chrome Reading List entries. Use action:get for read-only listing; add/remove require URL.",
+      description: "Chrome Reading List (saved-for-later pages). Set action to one of:\n" +
+        "- get: list all entries. No other params.\n" +
+        "- add: save a page. Needs url; optional title. Example: {action:\"add\", url:\"https://example.com/article\"}\n" +
+        "- remove: delete the entry with this url. Needs url.",
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["get", "add", "remove"], description: "Reading List operation (default: get)" },
-          url: { type: "string", description: "URL for add/remove" },
-          title: { type: "string", description: "Optional title for add" }
+          action: { type: "string", enum: ["get", "add", "remove"], description: "What to do (default: get)" },
+          url: { type: "string", description: "add/remove: the page URL" },
+          title: { type: "string", description: "add: title (default: the URL)" }
         }
       }
     },
@@ -820,32 +838,43 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "browser_watch_page",
-      description: "Start/stop page-change watching or query idle state through one action tool.",
+      description: "Watch a page for text changes, or check whether the user is away from the computer. Set action to one of:\n" +
+        "- start: check a tab's text every intervalSeconds (minimum and default 60) and show a desktop notification titled notifyTitle when it changes. Optional tabId. Example: {action:\"start\", tabId:12, notifyTitle:\"Price changed\"}\n" +
+        "- stop: stop watching. Needs tabId.\n" +
+        "- idle: is the user active, idle or locked? Returns {state}. A user counts as idle after detectionIntervalSeconds (default 60, min 15) without input. Default action.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["start", "stop", "idle"], description: "Watch operation (default: idle)" },
-          tabId: { type: "number", description: "Tab to watch/stop (default: agent tab for start)" },
-          intervalSeconds: { type: "number", description: "Start: check interval in seconds (minimum 60 due to Chrome alarm limits)" },
-          notifyTitle: { type: "string", description: "Start: notification title when change detected" },
-          detectionIntervalSeconds: { type: "number", description: "Idle: seconds before idle (min 15, default 60)" },
-          idleAction: { type: "string", enum: ["query", "set"], description: "Idle action (default: query)" }
+          action: { type: "string", enum: ["start", "stop", "idle"], description: "What to do (default: idle)" },
+          tabId: { type: "number", description: "start: tab to watch (default: agent tab). stop: required" },
+          intervalSeconds: { type: "number", description: "start: seconds between checks (min 60)" },
+          notifyTitle: { type: "string", description: "start: notification title (default \"Page Changed\")" },
+          detectionIntervalSeconds: { type: "number", description: "idle: seconds without input before the user counts as idle (min 15, default 60)" },
+          idleAction: { type: "string", enum: ["query", "set"], description: "idle: query the state (default) or set the detection interval" }
         }
       }
     },
     {
       name: "browser_inspect",
-      description: "CDP/browser inspection. Actions: dom, version, security, styles, issues, accessibility, element.",
+      description: "Inspect a page or the browser (read-only). Set action to one of:\n" +
+        "- dom: the page's full HTML (up to 200KB). Prefer browser_snapshot or browser_page_text for reading a page.\n" +
+        "- element: position, size and visibility of one element. Needs selector. Example: {action:\"element\", selector:\"#submit\"}\n" +
+        "- styles: computed CSS of one element. Needs selector.\n" +
+        "- accessibility: find elements by ARIA role and/or accessible name. Needs role or name (or both). Example: {action:\"accessibility\", role:\"button\", name:\"Sign in\"}\n" +
+        "- security: whether the page is HTTPS / a secure context.\n" +
+        "- issues: problems Chrome reports for the page (cookies, mixed content, CSP...).\n" +
+        "- version: Chrome version and platform. No other params.\n" +
+        "All except version take an optional tabId (default: agent tab).",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["dom", "version", "security", "styles", "issues", "accessibility", "element"], description: "Inspection operation" },
-          tabId: { type: "number" },
-          selector: { type: "string", description: "CSS selector for styles/element" },
-          role: { type: "string", description: "ARIA role for accessibility query" },
-          name: { type: "string", description: "Accessible name for accessibility query" }
+          action: { type: "string", enum: ["dom", "version", "security", "styles", "issues", "accessibility", "element"], description: "What to inspect (default: dom)" },
+          tabId: { type: "number", description: "Tab to inspect (default: agent tab)" },
+          selector: { type: "string", description: "styles/element: CSS selector of the element" },
+          role: { type: "string", description: "accessibility: ARIA role, e.g. button, link, textbox, heading" },
+          name: { type: "string", description: "accessibility: accessible name (visible label), exact match" }
         }
       }
     },
@@ -1001,23 +1030,27 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "browser_cookies",
-      description: "High-risk cookie operations. Actions: get, get_all, set, delete.",
+      description: "Read or change the user's real cookies (they hold logins, so treat values as secrets and never send them anywhere). Set action to one of:\n" +
+        "- get: cookies for one site. Give url (or urls), optionally name to get just one cookie. Without url it uses the tab's page. Example: {action:\"get\", url:\"https://example.com\", name:\"session\"}\n" +
+        "- get_all: every cookie in the browser. Optional domain filter (substring). Avoid: output is large and sensitive.\n" +
+        "- set: create or overwrite a cookie. Needs name and value, plus url or domain (default: the tab's URL). Optional path, secure, httpOnly, sameSite, expirationDate (Unix seconds). Example: {action:\"set\", url:\"https://example.com\", name:\"theme\", value:\"dark\"}\n" +
+        "- delete: remove a cookie. Needs name, plus url or domain.",
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["get", "get_all", "set", "delete"], description: "Cookie operation" },
-          tabId: { type: "number" },
-          urls: { type: "array", items: { type: "string" }, description: "URLs for get" },
-          name: { type: "string" },
-          value: { type: "string" },
-          domain: { type: "string" },
-          path: { type: "string" },
-          secure: { type: "boolean" },
-          httpOnly: { type: "boolean" },
-          sameSite: { type: "string", enum: ["Strict", "Lax", "None"] },
-          expirationDate: { type: "number" },
-          url: { type: "string", description: "URL scope for delete" }
+          action: { type: "string", enum: ["get", "get_all", "set", "delete"], description: "What to do (default: get)" },
+          tabId: { type: "number", description: "Tab to work through (default: agent tab)" },
+          url: { type: "string", description: "get/set/delete: the site's URL, e.g. https://example.com" },
+          urls: { type: "array", items: { type: "string" }, description: "get: several site URLs (instead of url)" },
+          name: { type: "string", description: "Cookie name. Required for set/delete; optional filter for get" },
+          value: { type: "string", description: "set: cookie value" },
+          domain: { type: "string", description: "set/delete: cookie domain (instead of url). get_all: filter by this substring" },
+          path: { type: "string", description: "set: cookie path (default /)" },
+          secure: { type: "boolean", description: "set: HTTPS only" },
+          httpOnly: { type: "boolean", description: "set: hidden from page JavaScript" },
+          sameSite: { type: "string", enum: ["Strict", "Lax", "None"], description: "set: default Lax" },
+          expirationDate: { type: "number", description: "set: expiry as Unix time in seconds (default: session cookie)" }
         }
       }
     },
@@ -1037,30 +1070,36 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "browser_emulation",
-      description: "CDP emulation/control. Actions: device, network, geolocation, user_agent, block_urls.",
+      description: "Make a tab pretend to be a different device, network, place or browser. Set action to one of:\n" +
+        "- device: screen size. Optional width, height (default 390x844, a phone), deviceScaleFactor, mobile, userAgent. Example: {action:\"device\", width:768, height:1024}\n" +
+        "- network: slow or offline connection. Give preset (offline, slow-2g, 2g, 3g, slow-3g, fast-3g, 4g) or offline/latency/downloadThroughput/uploadThroughput. Example: {action:\"network\", preset:\"3g\"}\n" +
+        "- geolocation: fake GPS position. Needs latitude and longitude; optional accuracy (meters).\n" +
+        "- user_agent: change user agent, timezone and/or language. Any of userAgent (a string, or preset \"mobile-android\" / \"mobile-ios\"), timezoneId (e.g. \"Asia/Seoul\"), locale (e.g. \"ko-KR\").\n" +
+        "- block_urls: block requests whose URL matches patterns (wildcard *), e.g. [\"*.doubleclick.net*\"].\n" +
+        "Overrides last until you call the same action with reset:true or the tab closes; Chrome shows a \"debugging this browser\" bar meanwhile. All take an optional tabId.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["device", "network", "geolocation", "user_agent", "block_urls"], description: "Emulation operation" },
-          tabId: { type: "number" },
-          width: { type: "number" },
-          height: { type: "number" },
-          deviceScaleFactor: { type: "number" },
-          mobile: { type: "boolean" },
-          userAgent: { type: "string" },
-          preset: { type: "string", enum: ["offline","slow-2g","2g","3g","slow-3g","fast-3g","4g"] },
-          offline: { type: "boolean" },
-          latency: { type: "number" },
-          downloadThroughput: { type: "number" },
-          uploadThroughput: { type: "number" },
-          latitude: { type: "number" },
-          longitude: { type: "number" },
-          accuracy: { type: "number" },
-          timezoneId: { type: "string" },
-          locale: { type: "string" },
-          patterns: { type: "array", items: { type: "string" } },
-          reset: { type: "boolean" }
+          action: { type: "string", enum: ["device", "network", "geolocation", "user_agent", "block_urls"], description: "What to emulate (default: device)" },
+          tabId: { type: "number", description: "Tab to change (default: agent tab)" },
+          width: { type: "number", description: "device: viewport width in CSS pixels" },
+          height: { type: "number", description: "device: viewport height in CSS pixels" },
+          deviceScaleFactor: { type: "number", description: "device: pixel ratio (default 3)" },
+          mobile: { type: "boolean", description: "device: emulate a touch phone (default true)" },
+          userAgent: { type: "string", description: "device/user_agent: user agent string; user_agent also accepts \"mobile-android\" or \"mobile-ios\"" },
+          preset: { type: "string", enum: ["offline","slow-2g","2g","3g","slow-3g","fast-3g","4g"], description: "network: named speed" },
+          offline: { type: "boolean", description: "network: no connection" },
+          latency: { type: "number", description: "network: added delay in ms" },
+          downloadThroughput: { type: "number", description: "network: bytes per second" },
+          uploadThroughput: { type: "number", description: "network: bytes per second" },
+          latitude: { type: "number", description: "geolocation: required" },
+          longitude: { type: "number", description: "geolocation: required" },
+          accuracy: { type: "number", description: "geolocation: meters (default 1)" },
+          timezoneId: { type: "string", description: "user_agent: IANA timezone, e.g. Asia/Seoul" },
+          locale: { type: "string", description: "user_agent: language/locale, e.g. ko-KR" },
+          patterns: { type: "array", items: { type: "string" }, description: "block_urls: URL patterns to block" },
+          reset: { type: "boolean", description: "true to undo this action's override" }
         }
       }
     },
