@@ -782,7 +782,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "browser_console_logs",
-      description: "Capture browser console log entries via CDP Log domain. Attach before triggering page actions for best results.",
+      description: "Read console output (console.* calls, uncaught exceptions, browser log entries): returns messages already logged in the page plus any logged during the observation window. browser_execute cannot run on the same tab while this is observing.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
       inputSchema: {
         type: "object",

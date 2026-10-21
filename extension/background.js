@@ -1537,12 +1537,32 @@ async function toolSaveMhtml({ tabId } = {}) {
 
 async function toolConsoleLogs({ tabId, timeoutMs = 3000 } = {}) {
   const tab = await getTabById(tabId);
-  return await _withDebugger(tab.id, async (target) => {
-    await cdpSend(target, "Log.enable");
-    await new Promise(resolve => setTimeout(resolve, Math.min(timeoutMs, 5000)));
-    await cdpSend(target, "Log.disable");
-    return JSON.stringify({ note: "For real-time logs, call before page actions. Log.enable streams events during the observation window.", entries: [] });
-  });
+  const entries = [];
+  const onEvent = (source, method, params) => {
+    if (source.tabId !== tab.id || entries.length >= 500) return;
+    if (method === "Runtime.consoleAPICalled") {
+      const text = (params.args || []).map(a => a.value ?? a.description ?? a.type).join(" ");
+      entries.push({ source: "console", level: params.type, text, timestamp: params.timestamp });
+    } else if (method === "Runtime.exceptionThrown") {
+      const d = params.exceptionDetails || {};
+      entries.push({ source: "exception", level: "error", text: d.exception?.description || d.text, url: d.url, timestamp: params.timestamp });
+    } else if (method === "Log.entryAdded") {
+      const e = params.entry;
+      entries.push({ source: e.source, level: e.level, text: e.text, url: e.url, timestamp: e.timestamp });
+    }
+  };
+  chrome.debugger.onEvent.addListener(onEvent);
+  try {
+    return await _withDebugger(tab.id, async (target) => {
+      // Runtime.enable also replays console messages logged before attach
+      await cdpSend(target, "Runtime.enable");
+      await cdpSend(target, "Log.enable");
+      await new Promise(resolve => setTimeout(resolve, Math.min(timeoutMs, 5000)));
+      return JSON.stringify({ entries });
+    });
+  } finally {
+    chrome.debugger.onEvent.removeListener(onEvent);
+  }
 }
 
 async function toolGetCookies({ tabId, urls } = {}) {
