@@ -76,7 +76,7 @@ npx @felixisaac/tandem doctor
 
 6. First browser task:
    - Read `tandem://agents-guide` if your client exposes resources
-   - Call `browser_snapshot` before acting on a page
+   - Call `browser_read` to understand a page and `browser_snapshot` before acting on one
    - Use agent-owned tabs, preferably via `browser_open_tab`
 
 ## Agent Setup
@@ -212,7 +212,7 @@ Tandem exposes 61 public MCP tools. Related operations use `action` fields to ke
 |------|-------------|
 | `browser_read` | Page as structured JSON (post, comments, results, feed, repo); loads lazy content itself |
 | `browser_view_media` | Images and video frames from a page, by media id from `browser_read`, in labeled grids |
-| `browser_snapshot` | **Start here.** Accessibility tree with CSS selectors |
+| `browser_snapshot` | Accessibility tree with CSS selectors; use before clicking or typing |
 | `browser_snapshot_cached` | Cached snapshot for repeated reads |
 | `browser_invalidate_cache` | Clear snapshot cache for one tab or all tabs |
 | `browser_page_text` | Plain text extraction |

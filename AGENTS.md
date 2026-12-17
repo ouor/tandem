@@ -18,12 +18,12 @@ browser_view_media(tabId, ids=["m1","m2"]) → the image, plus frames across the
 ```
 Works for offscreen and not-yet-loaded images. Omit `ids` to see the main post's media.
 
-### Always start with a snapshot, not a screenshot
+### Before acting, take a snapshot, not a screenshot
 ```
 browser_snapshot → read the accessibility tree → act
 browser_screenshot → only when you need visual layout
 ```
-Snapshots return structured JSON (roles, selectors, text). Screenshots cost 5-10× more tokens and require the agent window to be visible. Use screenshots only when layout or visual state matters.
+Snapshots return structured JSON (roles, selectors, text) for clicking and typing; to understand content, use `browser_read`. Screenshots cost 5-10× more tokens and require the agent window to be visible. Use screenshots only when layout or visual state matters.
 
 ### Wait before you click on dynamic pages
 SPAs and JS-heavy pages render elements asynchronously. Always wait before acting:
