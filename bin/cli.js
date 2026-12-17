@@ -6,7 +6,7 @@
  */
 
 import { createInterface } from "readline";
-import { existsSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, readdirSync, statSync, lstatSync, unlinkSync } from "fs";
+import { existsSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, readdirSync, statSync, lstatSync, unlinkSync, rmdirSync } from "fs";
 import { homedir, platform } from "os";
 import { join, dirname, sep, resolve } from "path";
 import { fileURLToPath } from "url";
@@ -244,6 +244,40 @@ function detectInstalledBrowsers(currentPlatform) {
     vivaldi: ["vivaldi", "vivaldi-stable"],
   };
   return BROWSERS.filter(browser => commands[browser.id].some(commandExists));
+}
+
+// User-level skill folders of agent programs that load SKILL.md files.
+// A folder is used only if its program is installed (its config dir exists).
+function skillTargets() {
+  const home = homedir();
+  return [
+    { name: "Claude Code", base: join(home, ".claude"), dir: join(home, ".claude", "skills", "tandem") },
+    { name: "Codex", base: join(home, ".codex"), dir: join(home, ".codex", "skills", "tandem") },
+    { name: "OpenCode", base: join(home, ".config", "opencode"), dir: join(home, ".config", "opencode", "skills", "tandem") },
+    { name: "Shared agent skills (~/.agents)", base: join(home, ".agents"), dir: join(home, ".agents", "skills", "tandem") },
+  ];
+}
+
+// Only touch a skill folder that is ours (absent, or its SKILL.md is named tandem).
+function isOurSkill(dir) {
+  const f = join(dir, "SKILL.md");
+  if (!existsSync(f)) return !existsSync(dir) || readdirSync(dir).length === 0;
+  return /^name:\s*tandem\s*$/m.test(readFileSync(f, "utf8"));
+}
+
+function installSkills() {
+  const src = join(PACKAGE_ROOT, "skills", "tandem", "SKILL.md");
+  if (!existsSync(src)) { warn("Skill file missing from package; skipping skills"); return []; }
+  const done = [];
+  for (const t of skillTargets()) {
+    if (!existsSync(t.base)) continue;
+    if (!isOurSkill(t.dir)) { warn(`${t.name}: ${t.dir} holds a different skill named tandem; left alone`); continue; }
+    mkdirSync(t.dir, { recursive: true });
+    copyFileSync(src, join(t.dir, "SKILL.md"));
+    success(`${t.name} skill: ${join(t.dir, "SKILL.md")}`);
+    done.push(t.name);
+  }
+  return done;
 }
 
 async function autoConfigureAgents(serverPath) {
@@ -528,6 +562,8 @@ To load the extension:
   copyFileSync(join(PACKAGE_ROOT, "CLAUDE.md"), join(wrapperDir, "CLAUDE.md"));
   copyDirSafe(join(PACKAGE_ROOT, ".opencode"), join(wrapperDir, ".opencode"));
   copyDirSafe(join(PACKAGE_ROOT, ".codex"), join(wrapperDir, ".codex"));
+  copyDirSafe(join(PACKAGE_ROOT, "skills"), join(wrapperDir, "skills"));
+  installSkills();
 
   // Write package.json with deps so `npm install` below resolves them
   const rootPkg = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf-8"));
@@ -651,6 +687,15 @@ async function uninstall() {
     }
   }
 
+  for (const t of skillTargets()) {
+    const f = join(t.dir, "SKILL.md");
+    if (existsSync(f) && isOurSkill(t.dir)) {
+      unlinkSync(f);
+      try { if (readdirSync(t.dir).length === 0) rmdirSync(t.dir); } catch {}
+      success(`Removed ${t.name} skill`);
+    }
+  }
+
   log(`
 ${color("bright", "Note:")} Extension files at ~/.tandem/ were not removed.
 Remove manually if needed:
@@ -675,6 +720,14 @@ async function doctor() {
   add(existsSync(join(baseDir, "AGENTS.md")), "AGENTS.md installed", join(baseDir, "AGENTS.md"));
   add(existsSync(join(baseDir, ".codex", "skills", "tandem", "SKILL.md")), "Codex skill installed", join(baseDir, ".codex", "skills", "tandem", "SKILL.md"));
   add(existsSync(join(baseDir, ".opencode", "skills", "tandem", "SKILL.md")), "OpenCode skill installed", join(baseDir, ".opencode", "skills", "tandem", "SKILL.md"));
+  const skillSrc = join(baseDir, "skills", "tandem", "SKILL.md");
+  const skillText = existsSync(skillSrc) ? readFileSync(skillSrc, "utf8") : null;
+  for (const t of skillTargets()) {
+    if (!existsSync(t.base)) continue;
+    const f = join(t.dir, "SKILL.md");
+    const ok = existsSync(f) && (!skillText || readFileSync(f, "utf8") === skillText);
+    add(ok, `${t.name} skill installed and current`, f);
+  }
   add(existsSync(join(baseDir, "extension", "manifest.json")), "Extension files installed", join(baseDir, "extension"));
   add(existsSync(join(baseDir, "package.json")), "Runtime package.json installed", join(baseDir, "package.json"));
   add(existsSync(join(baseDir, "node_modules", "@modelcontextprotocol", "sdk")), "Runtime MCP SDK installed", join(baseDir, "node_modules"));

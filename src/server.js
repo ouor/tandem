@@ -1430,6 +1430,8 @@ function readAgentsGuide() {
 
 function readSkillGuide() {
   for (const p of [
+    join(__dirname, "skills/tandem/SKILL.md"),
+    join(__dirname, "../skills/tandem/SKILL.md"),
     join(__dirname, ".opencode/skills/tandem/SKILL.md"),
     join(__dirname, "../.opencode/skills/tandem/SKILL.md"),
     join(__dirname, ".codex/skills/tandem/SKILL.md"),

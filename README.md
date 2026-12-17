@@ -37,7 +37,7 @@ The installer:
 1. Copies the extension to `~/.tandem/extension/`
 2. Opens Chrome so you can load the unpacked extension
 3. Registers the native messaging host for Chrome and optionally Edge, Brave, or Vivaldi
-4. Installs runtime agent guides and skills under `~/.tandem/`
+4. Installs runtime agent guides under `~/.tandem/`, and the `tandem` skill into the skill folders of the agent programs it finds (`~/.claude/skills`, `~/.codex/skills`, `~/.config/opencode/skills`, `~/.agents/skills`); `tandem doctor` reports whether each copy is current
 5. Optionally updates your agent config file
 
 Run diagnostics any time:
