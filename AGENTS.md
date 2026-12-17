@@ -11,6 +11,13 @@ browser_read(tabId, cursor) → the next batch of comments or results
 ```
 `browser_read` strips navigation, ads and footers and loads lazy content (comments, feed items) on its own, so you never need to scroll or click "more" just to read. Use it to understand a page; use `browser_snapshot` when you need selectors to act on.
 
+### See images and videos with browser_view_media
+```
+browser_read(tabId) → main.media: [{ id: "m1", kind: "image" }, { id: "m2", kind: "video", duration: "0:42" }]
+browser_view_media(tabId, ids=["m1","m2"]) → the image, plus frames across the video, in labeled grids
+```
+Works for offscreen and not-yet-loaded images. Omit `ids` to see the main post's media.
+
 ### Always start with a snapshot, not a screenshot
 ```
 browser_snapshot → read the accessibility tree → act

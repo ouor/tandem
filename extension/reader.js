@@ -375,7 +375,7 @@
       meta: m,
     };
     if (isArticle) {
-      out.main = { author: m?.author, date: m?.published || findDate(mainText.slice(0, 400)), text: mainText };
+      out.main = { author: m?.author, date: m?.published || findDate(mainText.slice(0, 400)), text: mainText, media: mediaIn(main) };
       const comments = genericComments(doc.body);
       if (comments) out.comments = { items: comments.slice(0, opts.comments) };
       out.related = sections.slice(0, 2);
@@ -388,6 +388,259 @@
       out.main = { text: readableText(doc.body) };
     }
     return out;
+  }
+
+
+  // ==========================================================================
+  // Media registry: images and videos get short ids (m1, m2…) that stay valid
+  // while the page is open, so browser_view_media can fetch or capture them later.
+  // ==========================================================================
+
+  const MEDIA = (globalThis.__tandemMedia ||= { n: 0, byKey: new Map(), byId: new Map() });
+
+  const lazySrc = (img) => img.getAttribute("data-lazy-src") || img.getAttribute("data-src") || img.getAttribute("data-original") || img.getAttribute("data-url") || "";
+  // True while the element still shows a placeholder (blurred thumb, data: gif) instead of its real URL.
+  const isPending = (img) => { const l = lazySrc(img); return !!l && absUrl(l) !== (img.currentSrc || img.src); };
+
+  // Largest candidate from srcset/data-src, else the current source.
+  function bestSrc(img) {
+    const set = img.getAttribute("srcset") || img.getAttribute("data-srcset");
+    if (set) {
+      const c = set.split(/,\s+/).map((p) => { const [u, d] = p.trim().split(/\s+/); return { u, w: parseFloat(d) || 1 }; }).sort((a, b) => b.w - a.w)[0];
+      if (c?.u) return absUrl(c.u);
+    }
+    const lazy = lazySrc(img);
+    const src = img.currentSrc || img.getAttribute("src") || "";
+    // Not-yet-loaded images show a tiny placeholder; the real URL is in a data- attribute.
+    if (isPending(img)) return absUrl(lazy);
+    return src && !src.startsWith("data:") ? absUrl(src) : lazy ? absUrl(lazy) : src;
+  }
+
+  const VIDEO_THUMB = /(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb|\/vi(_webp)?\/[\w-]+\/(hq|mq|sd|maxres)default)/;
+  // Ask image CDNs for the full-size version instead of the thumbnail the page shows.
+  function fullSize(u) {
+    if (/^https:\/\/pbs\.twimg\.com\/media\//.test(u)) return u.replace(/([?&]name=)\w+/, "$1large");
+    return u;
+  }
+
+  const SKIP_IMG = /(프로필 사진|avatar|profile_images|profile[-_ ]?pic|emoji|icon|logo|sprite|spacer|pixel|badge|favicon)/i;
+
+  function isContentImage(img) {
+    if (img.closest("a[href*='/photo/'], [data-testid='tweetPhoto']")) return true;
+    const lazy = isPending(img);
+    const w = lazy ? +img.getAttribute("width") || 0 : img.naturalWidth || img.width || +img.getAttribute("width") || 0;
+    const h = lazy ? +img.getAttribute("height") || 0 : img.naturalHeight || img.height || +img.getAttribute("height") || 0;
+    if (w && h && (w < 100 || h < 60)) return false;
+    if (!w && !h && !lazy && !img.getAttribute("srcset")) return false;
+    const src = bestSrc(img);
+    if (!src || src.startsWith("data:image/svg") || /\.svg(\?|$)/i.test(src)) return false;
+    return !SKIP_IMG.test(src + " " + (img.className || "") + " " + (img.getAttribute("alt") || "").slice(0, 40));
+  }
+
+  function fmtTime(sec) {
+    if (!isFinite(sec)) return undefined;
+    sec = Math.floor(sec);
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60;
+    return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0");
+  }
+
+  // Register one element and return its compact reference.
+  function mediaRef(el, extra = {}) {
+    const video = el.tagName === "VIDEO";
+    const src = video ? (el.currentSrc || el.getAttribute("src") || $("source", el)?.src || "") : fullSize(bestSrc(el));
+    const poster = video ? el.getAttribute("poster") || undefined : undefined;
+    const gif = video && (!!el.closest("[data-testid='videoComponent']")?.parentElement?.querySelector("[data-testid='gif']") || /tweet_video\//.test(src + poster) || extra.gif);
+    const key = video ? (src && !src.startsWith("blob:") ? src : (poster || "") + "|" + (extra.ctx || location.href) + "|" + $$("video").indexOf(el)) : src;
+    let rec = MEDIA.byKey.get(key);
+    if (!rec) {
+      rec = { id: "m" + ++MEDIA.n };
+      MEDIA.byKey.set(key, rec);
+      MEDIA.byId.set(rec.id, rec);
+    }
+    const placeholder = !video && isPending(el);
+    const w = video ? el.videoWidth : (placeholder ? 0 : el.naturalWidth) || +el.getAttribute("width") || 0;
+    const h = video ? el.videoHeight : (placeholder ? 0 : el.naturalHeight) || +el.getAttribute("height") || 0;
+    Object.assign(rec, {
+      kind: video ? (gif ? "gif" : "video") : "image",
+      src, poster, page: location.href, ctx: extra.ctx,
+      el: new WeakRef(el),
+      alt: oneLine(el.getAttribute("alt") || el.getAttribute("aria-label") || "").slice(0, 120) || undefined,
+      // Where it was, so a virtualized list can be scrolled back to re-render it.
+      y: el.ownerDocument === document ? el.getBoundingClientRect().top + scrollY : undefined,
+      w, h,
+      duration: video && isFinite(el.duration) ? el.duration : extra.duration,
+    });
+    return prune({ id: rec.id, kind: rec.kind, alt: rec.alt, size: w && h ? w + "x" + h : undefined, duration: rec.kind === "video" ? fmtTime(rec.duration) : undefined });
+  }
+
+  // Register media known from page data rather than an element (e.g. every slide of a carousel).
+  function dataMediaRef({ kind, src, videoUrl, alt, w, h, duration, ctx }) {
+    const key = videoUrl || src;
+    if (!key) return null;
+    let rec = MEDIA.byKey.get(key);
+    if (!rec) {
+      rec = { id: "m" + ++MEDIA.n };
+      MEDIA.byKey.set(key, rec);
+      MEDIA.byId.set(rec.id, rec);
+    }
+    Object.assign(rec, { kind, src, poster: kind !== "image" ? src : undefined, videoUrl, alt: alt ? oneLine(alt).slice(0, 160) : undefined, w, h, duration, ctx, page: location.href });
+    return prune({ id: rec.id, kind, alt: rec.alt, size: w && h ? w + "x" + h : undefined, duration: kind === "video" ? fmtTime(duration) : undefined });
+  }
+
+  // All content images and videos under root (also offscreen and lazy ones), deduplicated.
+  function mediaIn(root, extra = {}, max = 40) {
+    if (!root) return undefined;
+    const els = [...root.querySelectorAll("img, video")].filter((e) => e.tagName === "VIDEO" || isContentImage(e));
+    // A video's poster image is often also an <img>; keep the video.
+    const posters = new Set(els.filter((e) => e.tagName === "VIDEO").map((v) => v.getAttribute("poster")).filter(Boolean));
+    const refs = [];
+    const seen = new Set();
+    for (const e of els) {
+      if (e.tagName === "IMG" && posters.has(bestSrc(e))) continue;
+      if (e.tagName === "IMG" && (e.closest("[data-testid='videoComponent'], [data-testid='videoPlayer']") || VIDEO_THUMB.test(bestSrc(e)))) continue;
+      const r = mediaRef(e, extra);
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+      refs.push(r);
+      if (refs.length >= max) break;
+    }
+    return refs.length ? refs : undefined;
+  }
+
+  // Find the element again after a virtualized list (X) dropped it: scroll back to where it
+  // was and match by source. Returns the original scroll position for restoreScroll.
+  async function reviveMedia(ids) {
+    const y0 = scrollY;
+    let moved = false;
+    for (const id of ids) {
+      const r = MEDIA.byId.get(id);
+      if (!r || r.videoUrl || r.el?.deref()?.isConnected || r.y == null) continue;
+      if (r.kind === "image") continue; // images are fetched by URL
+      const match = () => $$("video").find((v) => (r.poster && v.getAttribute("poster") === r.poster) || (r.src && !r.src.startsWith("blob:") && v.currentSrc === r.src));
+      window.scrollTo(0, Math.max(0, r.y - innerHeight / 3));
+      moved = true;
+      let el = null;
+      for (let i = 0; i < 25 && !(el = match()); i++) await sleep(120);
+      if (el) r.el = new WeakRef(el);
+    }
+    return moved ? y0 : null;
+  }
+
+  function restoreScroll(y) { if (y != null) window.scrollTo(0, y); }
+
+  // Resolve ids to what the extension needs to fetch or capture them.
+  function resolveMedia(ids) {
+    return ids.map((id) => {
+      const r = MEDIA.byId.get(id);
+      if (!r) return { id, error: "Unknown media id; call browser_read on this page first" };
+      const el = r.el?.deref();
+      const alive = !!(el && el.isConnected);
+      return prune({ id, kind: r.kind, src: r.src, poster: r.poster, videoUrl: r.videoUrl, alt: r.alt, size: r.w && r.h ? r.w + "x" + r.h : undefined, duration: r.duration, alive, ctx: r.ctx });
+    });
+  }
+
+  // Element rectangle in document coordinates (for a CDP clip screenshot).
+  function mediaRect(id) {
+    const el = MEDIA.byId.get(id)?.el?.deref();
+    if (!el || !el.isConnected) return null;
+    let r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) { el.scrollIntoView({ block: "center" }); r = el.getBoundingClientRect(); }
+    let x = r.left, y = r.top, win = el.ownerDocument.defaultView;
+    // Same-origin iframes (Naver blog): add the frame offset.
+    while (win && win !== window && win.frameElement) { const fr = win.frameElement.getBoundingClientRect(); x += fr.left; y += fr.top; win = win.parent; }
+    return { x: x + scrollX, y: y + scrollY, width: r.width, height: r.height };
+  }
+
+  function canvasShot(src, w, h, maxSide) {
+    const k = Math.min(1, maxSide / Math.max(w, h));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(w * k));
+    c.height = Math.max(1, Math.round(h * k));
+    c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.85); // throws SecurityError on a tainted canvas
+  }
+
+  const once = (el, ev, ms) => new Promise((res) => { const t = setTimeout(() => res(false), ms); el.addEventListener(ev, () => { clearTimeout(t); res(true); }, { once: true }); });
+
+  // Capture frames of a video in the page. Restores the player state afterwards.
+  // With seekOnly, only seeks to each time and calls back so the extension can screenshot it.
+  async function videoFrames(id, { count = 6, maxSide = 640, times, at } = {}) {
+    const rec = MEDIA.byId.get(id);
+    let v = rec?.el?.deref();
+    let temp = false;
+    if ((!v || !v.isConnected || v.tagName !== "VIDEO") && rec?.videoUrl) {
+      // Load the file into a detached player (CDNs that send CORS headers keep the canvas readable).
+      v = document.createElement("video");
+      v.crossOrigin = "anonymous";
+      v.muted = true;
+      v.preload = "auto";
+      v.src = rec.videoUrl;
+      temp = true;
+      if (!(await once(v, "loadeddata", 10000))) return { error: "video file did not load" };
+    }
+    if (!v || (!temp && !v.isConnected) || v.tagName !== "VIDEO") return { error: "Video is no longer on the page" };
+    const st = { t: v.currentTime, paused: v.paused, muted: v.muted };
+    v.muted = true;
+    try {
+      if (v.readyState < 1) {
+        v.preload = "auto";
+        try { await v.play(); } catch {}
+        await once(v, "loadedmetadata", 5000);
+        v.pause();
+      } else if (!v.paused) v.pause();
+      const dur = v.duration;
+      let ts = times?.length ? times : !isFinite(dur) || dur <= 0 ? [v.currentTime] : count <= 1 ? [Math.min(dur * 0.1, dur)] : Array.from({ length: count }, (_, i) => (dur * (i + 0.5)) / count);
+      if (at != null) ts = [at];
+      const frames = [];
+      for (const t of ts) {
+        if (Math.abs(v.currentTime - t) > 0.05) { v.currentTime = t; await once(v, "seeked", 5000); }
+        for (let i = 0; i < 20 && v.readyState < 2; i++) await sleep(100);
+        if (!v.videoWidth) { frames.push({ t, error: "no frame decoded" }); continue; }
+        try { frames.push({ t, data: canvasShot(v, v.videoWidth, v.videoHeight, maxSide) }); }
+        catch (e) { return { tainted: true, duration: dur, times: ts }; }
+      }
+      return { duration: dur, frames };
+    } finally {
+      if (temp) { v.removeAttribute("src"); v.load(); }
+      else if (at == null) {
+        try { v.currentTime = st.t; } catch {}
+        if (!st.paused) v.play().catch(() => {});
+        v.muted = st.muted;
+      }
+    }
+  }
+
+  // Seek a video for an external screenshot (used when frames can't be read from a canvas).
+  async function seekVideo(id, t) {
+    const v = MEDIA.byId.get(id)?.el?.deref();
+    if (!v) return false;
+    v.muted = true;
+    if (!v.paused) v.pause();
+    v.currentTime = t;
+    await once(v, "seeked", 5000);
+    await sleep(150);
+    return true;
+  }
+
+  // Draw an image element already loaded in the page (fallback when the URL can't be fetched).
+  function imageFromPage(id, maxSide = 1024) {
+    const el = MEDIA.byId.get(id)?.el?.deref();
+    if (!el || el.tagName !== "IMG" || !el.complete || !el.naturalWidth) return { error: "not loaded" };
+    try { return { data: canvasShot(el, el.naturalWidth, el.naturalHeight, maxSide) }; }
+    catch { return { error: "tainted" }; }
+  }
+
+  // Ids of the media a fresh read would show first (main content before lists).
+  function collectIds(out, max = 12) {
+    const ids = [];
+    const walk = (v) => {
+      if (ids.length >= max || !v || typeof v !== "object") return;
+      if (Array.isArray(v)) { v.forEach(walk); return; }
+      if (typeof v.id === "string" && /^m\d+$/.test(v.id) && v.kind) { if (!ids.includes(v.id)) ids.push(v.id); return; }
+      for (const k of ["main", "media", "comments", "items", "inReplyTo"]) if (k in v) walk(v[k]);
+    };
+    walk(out);
+    return ids;
   }
 
   // ==========================================================================
@@ -497,6 +750,7 @@
         description: clean(ld?.description) || text(descEl),
         chapters: chapters.length ? chapters : undefined,
         transcriptAvailable: !!$("ytd-video-description-transcript-section-renderer") || undefined,
+        media: video ? [mediaRef(video, { ctx: vid, duration: durationSec })] : undefined,
       },
       related: $$("#related yt-lockup-view-model, #related ytd-compact-video-renderer").slice(0, 10).map(ytVideoItem).filter(Boolean),
     };
@@ -608,6 +862,15 @@
     ["views", /([\d,]+)\s*(?:조회수|views?)/i],
   ];
 
+  function xMedia(article, ctx) {
+    const quote = $$('[data-testid="tweetText"]', article)[1]?.closest('[role="link"]');
+    const els = $$('[data-testid="tweetPhoto"] img, [data-testid="videoComponent"] video, [data-testid="videoPlayer"] video', article)
+      .filter((e, i, a) => a.indexOf(e) === i && !(e.tagName === "IMG" && VIDEO_THUMB.test(e.currentSrc || e.src)));
+    const refs = els.map((e) => ({ ...mediaRef(e, { ctx }), ...(quote && quote.contains(e) ? { inQuote: true } : {}) }));
+    const uniq = refs.filter((r, i) => refs.findIndex((x) => x.id === r.id) === i);
+    return uniq.length ? uniq : undefined;
+  }
+
   function xTweet(article) {
     const texts = $$('[data-testid="tweetText"]', article);
     const names = $$('[data-testid="User-Name"]', article);
@@ -637,7 +900,7 @@
       truncated: !!$('[data-testid="tweet-text-show-more-link"]', article) || undefined,
       context: social || undefined,
       ad: /^(광고|Ad|Promoted)$/i.test(oneLine($('[data-testid="placementTracking"] span, div[dir] > span', article)?.innerText)) || undefined,
-      media: $$('[data-testid="tweetPhoto"], video', article).length || undefined,
+      media: xMedia(article, timeLink.href),
       link: cardLink,
       quote: quoteBox ? prune({ author: names[1] ? who(names[1]) : undefined, text: text(texts[1]) }) : undefined,
       stats,
@@ -702,6 +965,117 @@
       items: res.items,
       facets: cursor ? undefined : { authors: topCounts(res.items.map((t) => t.author?.handle)) },
       cursor: res.done ? undefined : { k: "items", y: res.endY, seen: seenList(res.seen) },
+    };
+  });
+
+
+  // ---------------------------------------------------------------- Instagram
+  // Post and profile data are embedded as JSON in the HTML; it lists every carousel slide
+  // (the DOM only holds the few around the current one) with full-size image and video URLs.
+  function igFind(test, max = 1) {
+    const found = [];
+    const walk = (v, d) => {
+      if (found.length >= max || !v || typeof v !== "object" || d > 45) return;
+      if (test(v)) { found.push(v); return; }
+      for (const k in v) walk(v[k], d + 1);
+    };
+    for (const sc of document.querySelectorAll("script[type='application/json']")) {
+      if (found.length >= max) break;
+      try { walk(JSON.parse(sc.textContent), 0); } catch {}
+    }
+    return found;
+  }
+
+  function igMediaRefs(m, ctx) {
+    const one = (x) => {
+      const img = x.image_versions2?.candidates?.[0];
+      const vid = x.video_versions?.[0];
+      return dataMediaRef({
+        kind: vid ? "video" : "image",
+        src: img?.url, videoUrl: vid?.url,
+        alt: x.accessibility_caption,
+        w: vid?.width || img?.width || x.original_width, h: vid?.height || img?.height || x.original_height,
+        duration: x.video_duration, ctx,
+      });
+    };
+    return (m.carousel_media?.length ? m.carousel_media : [m]).map(one).filter(Boolean);
+  }
+
+  const igDate = (t) => (t ? new Date(t * 1000).toISOString() : undefined);
+
+  adapter("instagram-post", () => /(^|\.)instagram\.com$/.test(location.hostname) && /\/(p|reel|reels|tv)\/[\w-]+/.test(location.pathname), async (opts) => {
+    const code = location.pathname.match(/\/(?:p|reel|reels|tv)\/([\w-]+)/)[1];
+    const [m] = igFind((v) => v.code === code && (v.image_versions2 || v.carousel_media));
+    if (!m) {
+      // Opened by in-app navigation: no embedded data. Fall back to what is rendered.
+      const box = $("main");
+      return { pageType: "post", main: { text: box ? readableText(box) : "", media: mediaIn(box) }, warnings: undefined };
+    }
+    const comments = igFind((v) => typeof v.text === "string" && "comment_like_count" in v && v.user, 200)
+      .filter((c, i, a) => a.findIndex((x) => x.pk === c.pk) === i)
+      .map((c) => prune({
+        author: c.user?.username,
+        date: igDate(c.created_at),
+        text: cutText(clean(c.text), 1500),
+        likes: c.comment_like_count,
+        replies: c.child_comment_count || undefined,
+        pinned: c.is_pinned || undefined,
+        byAuthor: c.user?.username === m.user?.username || undefined,
+      }));
+    const caption = clean(m.caption?.text || "");
+    return {
+      pageType: m.media_type === 2 || m.product_type === "clips" ? "video" : "post",
+      title: oneLine(caption.split("\n")[0]).slice(0, 120) || undefined,
+      main: {
+        author: prune({ username: m.user?.username, name: m.user?.full_name || undefined, url: m.user?.username ? "https://www.instagram.com/" + m.user.username + "/" : undefined, verified: m.user?.is_verified || undefined }),
+        coauthors: m.coauthor_producers?.map((u) => u.username).filter(Boolean),
+        date: igDate(m.taken_at),
+        location: m.location?.name,
+        text: caption,
+        likes: m.like_count,
+        comments: m.comment_count,
+        views: m.play_count || m.view_count || undefined,
+        slides: m.carousel_media_count || undefined,
+        music: m.clips_metadata?.music_info?.music_asset_info ? oneLine(m.clips_metadata.music_info.music_asset_info.display_artist + " - " + m.clips_metadata.music_info.music_asset_info.title) : undefined,
+        media: igMediaRefs(m, location.href),
+      },
+      comments: opts.comments > 0 && comments.length ? { total: m.comment_count, items: comments.slice(0, opts.comments) } : undefined,
+    };
+  });
+
+  adapter("instagram-profile", () => /(^|\.)instagram\.com$/.test(location.hostname) && /^\/[\w.]+\/?(reels\/|tagged\/)?$/.test(location.pathname) && !!$("header"), async (opts, cursor, deadline) => {
+    const name = location.pathname.split("/")[1];
+    const desc = meta("description") || "";
+    const header = $("header");
+    const posts = await collect({
+      getItems: () => $$("main a[href*='/p/'], main a[href*='/reel/']").filter((a) => $("img", a)),
+      keyOf: (a) => a.getAttribute("href"),
+      parse: (a) => {
+        const img = $("img", a);
+        const kind = /\/reel\//.test(a.getAttribute("href")) ? "reel" : "post";
+        const { alt, ...thumb } = mediaRef(img, { ctx: a.href }); // alt repeats the caption
+        return prune({ kind, url: a.href, caption: oneLine(img.getAttribute("alt") || "").slice(0, 200) || undefined, media: [thumb] });
+      },
+      limit: cursor ? opts.limit : Math.min(opts.items, 24),
+      seen: new Set(cursor?.seen || []),
+      startY: cursor?.y,
+      deadline,
+    });
+    return {
+      pageType: "profile",
+      title: "@" + name,
+      main: cursor ? undefined : prune({
+        username: name,
+        name: [oneLine($("header h1, header h2, header span[dir=auto]")?.innerText)].find((n) => n && n !== name),
+        followers: desc.match(/(?:팔로워|Followers)\s*([\d.,]+[KMB만억]?)/i)?.[1] || desc.match(/([\d.,]+[KMB만억]?)\s*(?:Followers|팔로워)/i)?.[1],
+        posts: desc.match(/(?:게시물|Posts)\s*([\d.,]+)/i)?.[1] || desc.match(/([\d.,]+)\s*(?:Posts|게시물)/i)?.[1],
+        bio: header ? cutText(readableText(header).split("\n").map((l) => l.trim())
+          .filter((l) => l && l !== name && !/^\[image/.test(l) && !/^(게시물|팔로워|팔로우|Posts|Followers|Following|메시지 보내기|Message|Follow|Edit profile|프로필 편집)(\s|$)/i.test(l))
+          .join("\n"), 800) || undefined : undefined,
+      }),
+      section: cursor ? "items" : undefined,
+      items: posts.items,
+      cursor: posts.done ? undefined : { k: "items", y: posts.endY, seen: seenList(posts.seen) },
     };
   });
 
@@ -846,7 +1220,7 @@
         date: oneLine(q(".se_publishDate, .date, .se_date")?.innerText) || undefined,
         category: oneLine(q(".blog2_series a, .cate, .category")?.innerText) || undefined,
         text: body ? readableText(body) : "",
-        images: body ? body.querySelectorAll("img").length : undefined,
+        media: body ? mediaIn(body) : undefined,
         likes: parseCount(q(".u_likeit_text._count, .u_cnt._count, ._sympathyCount")?.innerText),
         commentCount: parseCount(q("#commentCount, ._commentCount, .btn_comment")?.innerText),
       },
@@ -903,7 +1277,7 @@
         views: parseCount(info.match(/조회\s*([\d,]+)/)?.[1]),
         recommends: parseCount(info.match(/추천\s*([\d,]+)/)?.[1]),
         text: body ? readableText(body) : "",
-        images: body ? body.querySelectorAll("img").length : undefined,
+        media: body ? mediaIn(body) : undefined,
       },
       comments: { total: parseCount($(".comment_count, .num_reply")?.innerText) ?? comments.length, items: comments.slice(0, opts.comments) },
     };
@@ -1001,7 +1375,7 @@
     } finally {
       if (!options.keepScroll && Math.abs(window.scrollY - startY) > 2) window.scrollTo(0, startY);
     }
-    if (used === "generic" && (out.main?.text || "").length < 200 && !out.items?.length && !out.sections?.length && $("iframe").some((f) => f.offsetWidth * f.offsetHeight > innerWidth * innerHeight * 0.3)) {
+    if (used === "generic" && (out.main?.text || "").length < 200 && !out.items?.length && !out.sections?.length && $$("iframe").some((f) => f.offsetWidth * f.offsetHeight > innerWidth * innerHeight * 0.3)) {
       warnings.push("Most of this page is inside an iframe that couldn't be read");
     }
     if (document.visibilityState === "hidden" && (out.cursor || out.comments?.cursor || /youtube|x\.com|twitter/.test(used))) {
@@ -1022,5 +1396,5 @@
     return result;
   }
 
-  globalThis.__tandemReader = { version: VERSION, run };
+  globalThis.__tandemReader = { version: VERSION, run, resolveMedia, reviveMedia, restoreScroll, mediaRect, videoFrames, seekVideo, imageFromPage, collectIds };
 })();

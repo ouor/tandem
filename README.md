@@ -205,11 +205,13 @@ args = ["~/.tandem/server.js"]
 
 ## Available Tools
 
-Tandem exposes 59 public MCP tools. Related operations use `action` fields to keep the picker compact while preserving full capability.
+Tandem exposes 61 public MCP tools. Related operations use `action` fields to keep the picker compact while preserving full capability.
 
 ### Page Interaction
 | Tool | Description |
 |------|-------------|
+| `browser_read` | Page as structured JSON (post, comments, results, feed, repo); loads lazy content itself |
+| `browser_view_media` | Images and video frames from a page, by media id from `browser_read`, in labeled grids |
 | `browser_snapshot` | **Start here.** Accessibility tree with CSS selectors |
 | `browser_snapshot_cached` | Cached snapshot for repeated reads |
 | `browser_invalidate_cache` | Clear snapshot cache for one tab or all tabs |

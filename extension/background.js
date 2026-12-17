@@ -279,6 +279,7 @@ const TOOL_HANDLERS = {
   device_emulate:       toolDeviceEmulate,
   page_text:            toolPageText,
   read:                 toolRead,
+  view_media:           toolViewMedia,
   reload_extension:     toolReloadExtension,
   deduplicate_tabs:     toolDeduplicateTabs,
   open_batch:           toolOpenBatch,
@@ -1271,6 +1272,203 @@ async function toolRead({ tabId, cursor, comments, items, maxChars } = {}) {
     });
   } catch (e) {
     if (/attach|debugger/i.test(e.message)) return await run();
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Media viewing: returns images and video frames registered by reader.js.
+// ---------------------------------------------------------------------------
+
+async function _pageCall(tabId, func, ...args) {
+  const [res] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
+  return res?.result;
+}
+
+function _fmtSec(t) {
+  if (!isFinite(t)) return "";
+  t = Math.floor(t);
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0");
+}
+
+async function _bitmapFromUrl(url) {
+  const res = await fetch(url, { credentials: "include" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const blob = await res.blob();
+  if (blob.type && !blob.type.startsWith("image/")) throw new Error(`not an image (${blob.type})`);
+  return await createImageBitmap(blob);
+}
+
+async function _bitmapFromBase64(b64, type = "image/jpeg") {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return await createImageBitmap(new Blob([bytes], { type }));
+}
+
+// Screenshot just the element's box (works for offscreen elements and tainted media).
+async function _clipShot(tabId, target, id) {
+  if (!target) throw new Error("screenshot fallback unavailable");
+  const rect = await _pageCall(tabId, (id) => globalThis.__tandemReader.mediaRect(id), id);
+  if (!rect) throw new Error("element is no longer on the page");
+  const scale = Math.min(1, 1024 / Math.max(rect.width, rect.height));
+  const shot = await cdpSend(target, "Page.captureScreenshot", {
+    format: "jpeg", quality: 85, captureBeyondViewport: true,
+    clip: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, scale },
+  });
+  return await _bitmapFromBase64(shot.data);
+}
+
+async function _encodeCanvas(canvas) {
+  const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function _drawLabel(ctx, label, x, y) {
+  ctx.font = "bold 16px sans-serif";
+  const w = ctx.measureText(label).width + 10;
+  ctx.fillStyle = "rgba(0,0,0,0.75)";
+  ctx.fillRect(x, y, w, 24);
+  ctx.fillStyle = "#fff";
+  ctx.fillText(label, x + 5, y + 18);
+}
+
+async function _single(tile, maxSide) {
+  const k = Math.min(1, maxSide / Math.max(tile.bmp.width, tile.bmp.height));
+  const c = new OffscreenCanvas(Math.round(tile.bmp.width * k), Math.round(tile.bmp.height * k));
+  const ctx = c.getContext("2d");
+  ctx.drawImage(tile.bmp, 0, 0, c.width, c.height);
+  _drawLabel(ctx, tile.label, 4, 4);
+  return await _encodeCanvas(c);
+}
+
+// Contact sheet: tiles fitted into equal cells with their labels.
+async function _sheet(tiles, maxWidth) {
+  const n = tiles.length;
+  const cols = n <= 2 ? n : n <= 4 ? 2 : n <= 9 ? 3 : 4;
+  const rows = Math.ceil(n / cols);
+  const cw = Math.floor(Math.min(512, maxWidth / cols));
+  const aspect = tiles.reduce((a, t) => a + t.bmp.height / t.bmp.width, 0) / n;
+  const ch = Math.round(cw * Math.min(1.5, Math.max(0.5, aspect)));
+  const c = new OffscreenCanvas(cols * cw, rows * ch);
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#222";
+  ctx.fillRect(0, 0, c.width, c.height);
+  tiles.forEach((t, i) => {
+    const x0 = (i % cols) * cw, y0 = Math.floor(i / cols) * ch;
+    const k = Math.min((cw - 2) / t.bmp.width, (ch - 2) / t.bmp.height);
+    const w = t.bmp.width * k, h = t.bmp.height * k;
+    ctx.drawImage(t.bmp, x0 + (cw - w) / 2, y0 + (ch - h) / 2, w, h);
+    _drawLabel(ctx, t.label, x0 + 3, y0 + 3);
+  });
+  return await _encodeCanvas(c);
+}
+
+async function toolViewMedia({ tabId, ids, frames = 6, grid = true, maxSize = 1024 } = {}) {
+  const tab = await getTabById(tabId);
+  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["reader.js"] });
+  frames = Math.max(1, Math.min(16, frames | 0 || 6));
+  maxSize = Math.max(256, Math.min(1568, maxSize | 0 || 1024));
+
+  const work = async (target) => {
+    if (!ids?.length) {
+      ids = await _pageCall(tab.id, async () => {
+        const r = await globalThis.__tandemReader.run({ comments: 0, items: 10, maxChars: 200000 });
+        return globalThis.__tandemReader.collectIds(r, 12);
+      });
+      if (!ids?.length) throw new Error("No images or videos found in this page's main content. Call browser_read and pass media ids.");
+    }
+    ids = [...new Set(ids)].slice(0, 24);
+    // Virtualized lists drop offscreen items; scroll back to re-render videos, restore afterwards.
+    const scrollBack = await _pageCall(tab.id, (ids) => globalThis.__tandemReader.reviveMedia(ids), ids);
+    try {
+    const infos = await _pageCall(tab.id, (ids) => globalThis.__tandemReader.resolveMedia(ids), ids);
+    const groups = []; // one group of tiles per media item
+    const notes = [];
+    for (const info of infos) {
+      if (info.error) { notes.push(`${info.id}: ${info.error}`); continue; }
+      let dur = info.duration;
+      try {
+        if (info.kind === "image") {
+          let bmp;
+          if (/^https?:|^data:/.test(info.src || "")) bmp = await _bitmapFromUrl(info.src).catch(() => null);
+          if (!bmp && info.alive) {
+            const r = await _pageCall(tab.id, (id) => globalThis.__tandemReader.imageFromPage(id, 1568), info.id);
+            if (r?.data) bmp = await _bitmapFromBase64(r.data.split(",")[1]);
+          }
+          if (!bmp && info.alive) bmp = await _clipShot(tab.id, target, info.id);
+          if (!bmp) throw new Error("could not load image");
+          groups.push([{ label: info.id, bmp }]);
+          notes.push(`${info.id}: image ${bmp.width}x${bmp.height}${info.alt ? ` "${info.alt}"` : ""}`);
+          continue;
+        }
+        // Video or GIF: frames spread across the clip.
+        const want = info.kind === "gif" ? Math.min(frames, 4) : frames;
+        let tiles = [];
+        let how = "";
+        if (info.alive || info.videoUrl) {
+          const r = await _pageCall(tab.id, (id, o) => globalThis.__tandemReader.videoFrames(id, o), info.id, { count: want, maxSide: 640 });
+          if (r?.frames?.length) {
+            for (const f of r.frames) if (f.data) tiles.push({ label: `${info.id} ${_fmtSec(f.t)}`, bmp: await _bitmapFromBase64(f.data.split(",")[1]) });
+            how = `${tiles.length} frames`;
+            if (isFinite(r.duration)) dur = r.duration;
+          } else if (r?.tainted && target) {
+            for (const t of r.times) {
+              await _pageCall(tab.id, (id, t) => globalThis.__tandemReader.seekVideo(id, t), info.id, t);
+              tiles.push({ label: `${info.id} ${_fmtSec(t)}`, bmp: await _clipShot(tab.id, target, info.id) });
+            }
+            how = `${tiles.length} frames (screenshots)`;
+          }
+          if (!tiles.length && r?.error) how = r.error;
+        }
+        if (!tiles.length && info.poster) {
+          tiles.push({ label: `${info.id} poster`, bmp: await _bitmapFromUrl(info.poster) });
+          how = info.alive ? "poster only (frames could not be decoded)" : "poster only (video is no longer on the page; scroll back to it and call browser_read again for frames)";
+        }
+        if (!tiles.length) throw new Error(how || "could not capture video");
+        groups.push(tiles);
+        notes.push(`${info.id}: ${info.kind}${dur ? " " + _fmtSec(dur) : ""}, ${how}${info.alt ? ` "${info.alt}"` : ""}`);
+      } catch (e) {
+        notes.push(`${info.id}: ${e.message}`);
+      }
+    }
+    if (!groups.length) throw new Error(notes.join("\n") || "Nothing to show");
+
+    const images = [];
+    if (!grid) {
+      for (const g of groups) for (const t of g) images.push(await _single(t, maxSize));
+    } else {
+      // Fill sheets of up to 12 tiles, keeping a video's frames on one sheet when possible.
+      let cur = [];
+      for (const g of groups) {
+        if (cur.length && cur.length + g.length > 12) { images.push(cur); cur = []; }
+        for (const t of g) { cur.push(t); if (cur.length === 12) { images.push(cur); cur = []; } }
+      }
+      if (cur.length) images.push(cur);
+      for (let i = 0; i < images.length; i++) {
+        images[i] = images[i].length === 1 ? await _single(images[i][0], maxSize) : await _sheet(images[i], Math.max(maxSize, 1024));
+      }
+    }
+    for (const g of groups) for (const t of g) t.bmp.close?.();
+    return JSON.stringify({ text: notes.join("\n"), images });
+    } finally {
+      if (scrollBack != null) await _pageCall(tab.id, (y) => globalThis.__tandemReader.restoreScroll(y), scrollBack).catch(() => {});
+    }
+  };
+
+  // Debugger gives focus emulation (hidden tabs keep decoding) and the screenshot fallback.
+  try {
+    return await _withDebugger(tab.id, async (target) => {
+      await cdpSend(target, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+      try { return await work(target); }
+      finally { await cdpSend(target, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {}); }
+    });
+  } catch (e) {
+    if (/attach|debugger/i.test(e.message)) return await work(null);
     throw e;
   }
 }

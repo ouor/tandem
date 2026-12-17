@@ -292,7 +292,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         "main holds the article/video/repo itself; comments.items the comments or replies; items the results or feed entries; sections groups items by page block (news front pages). " +
         "filters are the search options set on the page; facets are counted over the returned items (domains, date range, kinds, channels). " +
         "translated:true means the site shows a machine translation of that text. truncated:true means long texts or list tails were cut to fit maxChars.\n" +
-        "For more comments or results, call again with the cursor from the last result (comments.cursor or cursor). For the next page of search results, browser_navigate to next.url, then browser_read again.\n" +
+        "For more comments or results, call again with the cursor from the last result (comments.cursor or cursor); no cursor means nothing more can be loaded, even if comments.total is larger. For the next page of search results, browser_navigate to next.url, then browser_read again.\n" +
+        "Images and videos appear as media: [{ id: \"m1\", kind: \"image\"|\"video\"|\"gif\", alt, size, duration }] on the post, tweet or reply they belong to, in page order (carousel slides in slide order; inQuote:true marks media of a quoted tweet). Ids are per tab and stay valid while the page stays open; pass them to browser_view_media to see them.\n" +
         "Use browser_snapshot instead when you need selectors to click or type.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false },
       inputSchema: {
@@ -303,6 +304,24 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           comments: { type: "number", description: "How many comments/replies to collect (default 20, 0 to skip). With a cursor: how many more to fetch" },
           items: { type: "number", description: "How many results or feed items to collect (default 30)" },
           maxChars: { type: "number", description: "Approximate size limit of the JSON result (default 12000). Long texts and list tails are cut to fit" }
+        }
+      }
+    },
+    {
+      name: "browser_view_media",
+      description: "Look at images and videos on a page. Pass media ids from browser_read (main.media, items[].media, comments.items[].media). " +
+        "Images come back at full quality even if they are offscreen or not loaded yet. Videos and GIFs come back as frames spread evenly across the clip, each labeled with its id and timestamp. " +
+        "By default everything is packed into labeled grid images (up to 12 tiles per image, tiles up to 512px) to save tokens; set grid:false for one image per picture or frame, each up to maxSize. " +
+        "Without ids, shows the media of the page's main content (the post, tweet or video), or on feeds and grids the first media found (up to 12).",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+      inputSchema: {
+        type: "object",
+        properties: {
+          tabId: { type: "number", description: "Tab with the media (default: agent tab)" },
+          ids: { type: "array", items: { type: "string" }, description: "Media ids from browser_read, e.g. [\"m1\",\"m4\"] (max 24). Omit for the main content's media" },
+          frames: { type: "number", description: "Frames per video, spread across its length (default 6, min 1, max 16). GIFs use up to 4" },
+          grid: { type: "boolean", description: "Pack tiles into labeled grid images (default true)" },
+          maxSize: { type: "number", description: "Longest side in pixels of a single image (default 1024, max 1568)" }
         }
       }
     },
@@ -1223,6 +1242,7 @@ const TOOL_MAP = {
   browser_performance:       "performance",
   browser_page_text:         "page_text",
   browser_read:              "read",
+  browser_view_media:        "view_media",
   ...(DEV_TOOLS.length ? { browser_dev_reload_extension: "reload_extension" } : {}),
   browser_deduplicate_tabs:  "deduplicate_tabs",
   browser_open_batch:        "open_batch",
@@ -1361,6 +1381,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         method: "notifications/progress",
         params: { progressToken, progress: 100, total: 100, message: "Done" }
       }).catch(() => {});
+    }
+
+    // Media viewer → text summary plus images
+    if (internalTool === "view_media") {
+      const m = JSON.parse(result);
+      return { content: [{ type: "text", text: m.text }, ...m.images.map((data) => ({ type: "image", data, mimeType: "image/jpeg" }))] };
     }
 
     // Screenshot → image content
