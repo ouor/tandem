@@ -273,8 +273,39 @@ const server = new Server(
   }
 );
 
+// Dev-only: lets a test driver reload the unpacked extension after editing it.
+const DEV_TOOLS = process.env.TANDEM_DEV === "1" ? [{
+  name: "browser_dev_reload_extension",
+  description: "Development only: reload the Tandem extension (and its native host) to pick up code changes.",
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+  inputSchema: { type: "object", properties: {} }
+}] : [];
+
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
+    {
+      name: "browser_read",
+      description: "Read a page as clean, structured JSON. The best way to understand what a page says. " +
+        "It drops navigation, ads, footers and account menus, and handles lazy loading itself (scrolls to load comments or more feed items, then puts the user's scroll position back). " +
+        "Knows video pages (YouTube), posts with comments (X, Naver blog, Ruliweb and similar boards), feeds (X), search results (Google, Naver, YouTube, X), news front pages and GitHub repos; any other page gets a generic article or list extraction.\n" +
+        "Returns { pageType, title, main, comments, items, sections, facets, next, cursor, warnings }. pageType is one of video, post, feed, search, list, index, repo, generic. " +
+        "main holds the article/video/repo itself; comments.items the comments or replies; items the results or feed entries; sections groups items by page block (news front pages). " +
+        "filters are the search options set on the page; facets are counted over the returned items (domains, date range, kinds, channels). " +
+        "translated:true means the site shows a machine translation of that text. truncated:true means long texts or list tails were cut to fit maxChars.\n" +
+        "For more comments or results, call again with the cursor from the last result (comments.cursor or cursor). For the next page of search results, browser_navigate to next.url, then browser_read again.\n" +
+        "Use browser_snapshot instead when you need selectors to click or type.",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false },
+      inputSchema: {
+        type: "object",
+        properties: {
+          tabId: { type: "number", description: "Tab to read (default: agent tab)" },
+          cursor: { type: "string", description: "Continue a previous read: the cursor or comments.cursor it returned" },
+          comments: { type: "number", description: "How many comments/replies to collect (default 20, 0 to skip). With a cursor: how many more to fetch" },
+          items: { type: "number", description: "How many results or feed items to collect (default 30)" },
+          maxChars: { type: "number", description: "Approximate size limit of the JSON result (default 12000). Long texts and list tails are cut to fit" }
+        }
+      }
+    },
     {
       name: "browser_status",
       description: "Get Tandem connection status and current per-session tab claims.",
@@ -1116,7 +1147,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         },
         required: ["tabIds", "code"]
       }
-    }
+    },
+    ...DEV_TOOLS
   ].map(withDefaultOutputSchema)
 }));
 
@@ -1190,6 +1222,8 @@ const TOOL_MAP = {
   browser_print_to_pdf:      "print_to_pdf",
   browser_performance:       "performance",
   browser_page_text:         "page_text",
+  browser_read:              "read",
+  ...(DEV_TOOLS.length ? { browser_dev_reload_extension: "reload_extension" } : {}),
   browser_deduplicate_tabs:  "deduplicate_tabs",
   browser_open_batch:        "open_batch",
   browser_notify:            "notify",
@@ -1277,7 +1311,7 @@ const PROMPTS = {
       "Workflow:",
       "- List tabs with browser_get_tabs or browser_find_tabs.",
       "- Filter to task-relevant tabs before reading content.",
-      "- Prefer browser_page_text or browser_snapshot for one tab.",
+      "- Prefer browser_read for one tab; it returns the page as structured JSON.",
       "- Use browser_batch_execute only for explicit, trusted extraction snippets across selected tabIds.",
       "- Do not extract cookies, localStorage, tokens, or hidden credentials.",
       "- Summarize results; avoid dumping large raw page text."

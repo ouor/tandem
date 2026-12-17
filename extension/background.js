@@ -227,7 +227,7 @@ async function handleToolRequest(request) {
       "reading_list", "reading_list_get", "reading_list_add", "reading_list_remove", "system_info",
       "speak", "clear_browsing_data", "save_mhtml", "cookies", "inspect", "get_version", "find_tabs",
       "context_events", "watch_page", "watch_page_stop", "watch_idle", "list_fonts", "list_extensions",
-      "set_site_permission", "wait_for_navigation", "invalidate_cache", "emulation", "batch_execute"
+      "set_site_permission", "wait_for_navigation", "invalidate_cache", "emulation", "batch_execute", "reload_extension"
     ]);
     if (!tablessTools.has(tool)) {
       await assertTabAllowed(args?.tabId ?? null);
@@ -278,6 +278,8 @@ const TOOL_HANDLERS = {
   performance:          toolPerformance,
   device_emulate:       toolDeviceEmulate,
   page_text:            toolPageText,
+  read:                 toolRead,
+  reload_extension:     toolReloadExtension,
   deduplicate_tabs:     toolDeduplicateTabs,
   open_batch:           toolOpenBatch,
   storage:              toolStorage,
@@ -1243,6 +1245,40 @@ async function toolDeviceEmulate({ tabId, width = 390, height = 844, deviceScale
 // ============================================================================
 // Page Utilities
 // ============================================================================
+
+// Structured page read: inject reader.js, run it, return its JSON.
+async function toolRead({ tabId, cursor, comments, items, maxChars } = {}) {
+  const tab = await getTabById(tabId);
+  const opts = { cursor, comments, items, maxChars };
+  const run = async () => {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["reader.js"] });
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: (o) => globalThis.__tandemReader.run(o),
+      args: [opts],
+    });
+    if (res?.result == null) throw new Error("Reader returned nothing (page may block scripts)");
+    return JSON.stringify(res.result);
+  };
+  const [{ result: hidden }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => document.visibilityState === "hidden" });
+  if (!hidden) return await run();
+  // Background tabs don't render, so lazy lists never load while scrolling; focus emulation keeps the page rendering.
+  try {
+    return await _withDebugger(tab.id, async (target) => {
+      await cdpSend(target, "Emulation.setFocusEmulationEnabled", { enabled: true });
+      try { return await run(); }
+      finally { await cdpSend(target, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {}); }
+    });
+  } catch (e) {
+    if (/attach|debugger/i.test(e.message)) return await run();
+    throw e;
+  }
+}
+
+async function toolReloadExtension() {
+  setTimeout(() => chrome.runtime.reload(), 300);
+  return "Reloading Tandem extension";
+}
 
 async function toolPageText({ tabId, maxLength = 20000 } = {}) {
   const tab = await getTabById(tabId);

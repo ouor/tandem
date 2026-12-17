@@ -4,6 +4,13 @@ This MCP server gives you browser automation tools that run inside the user's ex
 
 ## Core Workflow
 
+### Read pages with browser_read
+```
+browser_read(tabId) → structured JSON: pageType, main, comments, items, facets
+browser_read(tabId, cursor) → the next batch of comments or results
+```
+`browser_read` strips navigation, ads and footers and loads lazy content (comments, feed items) on its own, so you never need to scroll or click "more" just to read. Use it to understand a page; use `browser_snapshot` when you need selectors to act on.
+
 ### Always start with a snapshot, not a screenshot
 ```
 browser_snapshot → read the accessibility tree → act
