@@ -2,7 +2,25 @@
 
 ## Unreleased
 
+### Added
+
+**Page reading and media**
+- `browser_read` — structured reading of a page (`pageType`, `main`, `comments`, `items`, `facets`, `cursor`, `next`). It strips menus and ads and scrolls or expands lazy comments and feed items itself, then restores the scroll position. It has adapters for YouTube (video, search), X (post, feed), Instagram (post, profile), GitHub repos, Google and Naver search, Naver blog, Ruliweb and DC Inside (posts, boards), plus a generic article and list fallback.
+- `browser_view_media` — see images and video frames by the media ids `browser_read` returns, as labeled grids or single images. It works for offscreen, lazy and hotlink-protected images, Instagram carousels, and X videos that the feed has virtualized away. Video frames are drawn from the player, and playback state is restored afterwards.
+- `browser_dev_reload_extension` (only with `TANDEM_DEV=1`) to reload the extension during development.
+
+**Agent guidance**
+- Server instructions now map goals to tools and state the safety rules, so clients that show only tool names still route correctly.
+- One shared skill at `skills/tandem/SKILL.md`, copied to `.claude/`, `.codex/` and `.opencode/`. The installer copies it into `~/.claude/skills`, `~/.codex/skills`, `~/.config/opencode/skills` and `~/.agents/skills` when those programs are present. `uninstall` removes it, and `doctor` checks that each copy is current.
+
+### Changed
+- Docs, the `inspect_page` prompt, the `tandem://tool-map` resource and the installer summary point to `browser_read` for understanding pages. `browser_snapshot` is described as the step before acting, not "start here".
+- Rewrote the descriptions of the nine multi-action tools (`history`, `tab_group`, `session`, `storage`, `inspect`, `cookies`, `emulation`, and others).
+
 ### Fixed
+- `browser_console_logs` returns captured console output, including messages logged before attach.
+- `browser_emulation` overrides (timezone, user agent, location, network, URL blocking) persist instead of ending when the debugger detaches; `browser_execute` shares that debugger session.
+- Fixed tools that failed a full feature sweep: accessibility tree, `dialog_handle`, `inject_script` across navigations, `double_click`, `drag_drop`, `save_mhtml`, URL-scoped cookies, `inspect` version/security/issues, and the `new_window` incognito error. The host now returns tool errors to the caller.
 - `browser_print_to_pdf` no longer fails with `Connection closed` on pages whose rendered PDF exceeds ~1MB. Root cause: extension returned the base64 PDF inline over native messaging; extension→host messages are capped at 1MB, oversized responses kill the host process and drop the MCP pipe. Fix: write PDF to disk via `chrome.downloads.download()` with a `data:` URL and return only `{ downloadId, filename, bytes, url, title }` — response is ~200 bytes regardless of PDF size. Tool now accepts optional `filename` arg.
 
 ### Added

@@ -288,6 +288,11 @@ Tandem exposes 61 public MCP tools. Related operations use `action` fields to ke
 | `browser_inject_script` | Inject JS at document start |
 | `browser_emulation` | Device, network, geolocation, user agent, or URL blocking via `action` |
 
+### Development only
+| Tool | Description |
+|------|-------------|
+| `browser_dev_reload_extension` | Reload the Tandem extension after editing its files; listed only when the server runs with `TANDEM_DEV=1` (not counted above) |
+
 ## MCP Resources
 
 | URI | Description |

@@ -635,8 +635,10 @@ ${color("bright", "Next steps:")}
 2. Click the extension icon to verify connection
 3. Restart your agent to load the MCP server
 
-${color("bright", "Available tools (15):")}
-  browser_snapshot         - Accessibility tree — start here
+${color("bright", "Main tools (see README for all):")}
+  browser_read             - Understand a page: content, comments, results — start here
+  browser_view_media       - See a page's images and video frames
+  browser_snapshot         - Accessibility tree with selectors, before acting
   browser_screenshot       - Visual page capture
   browser_navigate         - Go to a URL
   browser_click            - Click by CSS selector
