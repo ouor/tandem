@@ -1307,6 +1307,36 @@ async function _bitmapFromBase64(b64, type = "image/jpeg") {
   return await createImageBitmap(new Blob([bytes], { type }));
 }
 
+// Have the page itself request the image (so it carries the page's Referer and cookies, which
+// hotlink-protected hosts like dcinside require) and read the original bytes from the network log.
+async function _bitmapViaPage(tabId, target, url) {
+  if (!target) throw new Error("page load unavailable");
+  let reqId = null;
+  let settle;
+  const done = new Promise((resolve, reject) => { settle = { resolve, reject }; });
+  const onEvent = (src, method, params) => {
+    if (src.tabId !== tabId) return;
+    if (method === "Network.requestWillBeSent" && !reqId && params.request?.url === url) reqId = params.requestId;
+    else if (method === "Network.loadingFinished" && params.requestId === reqId) settle.resolve();
+    else if (method === "Network.loadingFailed" && params.requestId === reqId) settle.reject(new Error(params.errorText || "load failed"));
+  };
+  chrome.debugger.onEvent.addListener(onEvent);
+  await cdpSend(target, "Network.enable", { maxResourceBufferSize: 20e6, maxTotalBufferSize: 60e6 });
+  await cdpSend(target, "Network.setCacheDisabled", { cacheDisabled: true });
+  try {
+    await _pageCall(tabId, (u) => { const i = new Image(); i.src = u; (globalThis.__tandemMedia.pending ||= []).push(i); setTimeout(() => globalThis.__tandemMedia.pending.shift(), 15000); }, url);
+    await Promise.race([done, new Promise((_, rej) => setTimeout(() => rej(new Error("image load timed out")), 12000))]);
+    const { body, base64Encoded } = await cdpSend(target, "Network.getResponseBody", { requestId: reqId });
+    if (!base64Encoded) throw new Error("not an image");
+    return await _bitmapFromBase64(body, "");
+  } finally {
+    chrome.debugger.onEvent.removeListener(onEvent);
+    await cdpSend(target, "Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+    // Leave Network on if an emulation override (e.g. URL blocking) depends on it.
+    if (!activeOverrides.has(tabId)) await cdpSend(target, "Network.disable").catch(() => {});
+  }
+}
+
 // Screenshot just the element's box (works for offscreen elements and tainted media).
 async function _clipShot(tabId, target, id) {
   if (!target) throw new Error("screenshot fallback unavailable");
@@ -1396,6 +1426,7 @@ async function toolViewMedia({ tabId, ids, frames = 6, grid = true, maxSize = 10
         if (info.kind === "image") {
           let bmp;
           if (/^https?:|^data:/.test(info.src || "")) bmp = await _bitmapFromUrl(info.src).catch(() => null);
+          if (!bmp && /^https?:/.test(info.src || "")) bmp = await _bitmapViaPage(tab.id, target, info.src).catch(() => null);
           if (!bmp && info.alive) {
             const r = await _pageCall(tab.id, (id) => globalThis.__tandemReader.imageFromPage(id, 1568), info.id);
             if (r?.data) bmp = await _bitmapFromBase64(r.data.split(",")[1]);

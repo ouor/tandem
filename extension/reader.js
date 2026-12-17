@@ -99,7 +99,7 @@
       if (node.nodeType !== Node.ELEMENT_NODE) return;
       if (node !== root && skip(node)) return;
       if (!visible(node) && node.tagName !== "BR") return;
-      if (node.tagName === "IMG") { const alt = node.getAttribute("alt"); if (alt && alt.length > 3) out.push(` [image: ${alt}] `); return; }
+      if (node.tagName === "IMG") { const alt = node.getAttribute("alt"); if (alt && alt.length > 3) out.push(/^[0-9a-f]{16,}$/i.test(alt) ? " [image] " : ` [image: ${alt}] `); return; }
       const block = BLOCK.has(node.tagName);
       if (block) out.push("\n");
       if (node.shadowRoot) node.shadowRoot.childNodes.forEach(walk);
@@ -423,7 +423,7 @@
     return u;
   }
 
-  const SKIP_IMG = /(프로필 사진|avatar|profile_images|profile[-_ ]?pic|emoji|icon|logo|sprite|spacer|pixel|badge|favicon)/i;
+  const SKIP_IMG = /(dccon|프로필 사진|avatar|profile_images|profile[-_ ]?pic|emoji|icon|logo|sprite|spacer|pixel|badge|favicon)/i;
 
   function isContentImage(img) {
     if (img.closest("a[href*='/photo/'], [data-testid='tweetPhoto']")) return true;
@@ -442,6 +442,13 @@
     sec = Math.floor(sec);
     const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60;
     return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0");
+  }
+
+  // Alt text that is just a file name or hash says nothing about the image.
+  function meaningfulAlt(a) {
+    a = oneLine(a || "");
+    if (!a || /^[0-9a-f]{16,}$/i.test(a) || /^[\w-]+\.(jpe?g|png|gif|webp|avif)$/i.test(a) && /\d{6,}|[0-9a-f]{12,}/i.test(a)) return undefined;
+    return a.slice(0, 120);
   }
 
   // Register one element and return its compact reference.
@@ -464,7 +471,7 @@
       kind: video ? (gif ? "gif" : "video") : "image",
       src, poster, page: location.href, ctx: extra.ctx,
       el: new WeakRef(el),
-      alt: oneLine(el.getAttribute("alt") || el.getAttribute("aria-label") || "").slice(0, 120) || undefined,
+      alt: meaningfulAlt(el.getAttribute("alt") || el.getAttribute("aria-label")),
       // Where it was, so a virtualized list can be scrolled back to re-render it.
       y: el.ownerDocument === document ? el.getBoundingClientRect().top + scrollY : undefined,
       w, h,
@@ -1076,6 +1083,113 @@
       section: cursor ? "items" : undefined,
       items: posts.items,
       cursor: posts.done ? undefined : { k: "items", y: posts.endY, seen: seenList(posts.seen) },
+    };
+  });
+
+
+  // ---------------------------------------------------------------- DC Inside
+  // Galleries: /board/, /mgallery/board/ (minor), /mini/board/; view = post, lists = board.
+  const isDc = () => location.hostname === "gall.dcinside.com";
+
+  // Writer cell: nickname plus fixed id or partial IP ("ㅇㅇ(118.235)").
+  function dcWriter(el) {
+    if (!el) return undefined;
+    const nick = el.getAttribute("data-nick") || oneLine($(".nickname", el)?.innerText);
+    const uid = el.getAttribute("data-uid");
+    const ip = el.getAttribute("data-ip");
+    return prune({ name: nick || undefined, id: uid || undefined, ip: ip ? ip : undefined });
+  }
+
+  function dcGallery() {
+    return oneLine($(".page_head h2, .page_head .fl h2")?.innerText).replace(/\s*ⓘ.*$/, "") || document.title.split(" - ")[1]?.trim();
+  }
+
+  adapter("dcinside-post", () => isDc() && /\/board\/view\//.test(location.pathname), async (opts) => {
+    const head = $(".gallview_head");
+    const no = new URLSearchParams(location.search).get("no");
+    const body = $(".write_div");
+    const writer = dcWriter($(".gall_writer", head));
+    const num = (sel) => parseCount(($(sel, head)?.innerText || "").replace(/[^\d.,]/g, ""));
+    // Comments are rendered into .comment_box; replies sit in a nested reply list.
+    const items = $$(".comment_box li.ub-content").map((li) => {
+      if (li.classList.contains("dory") || $(".dory", li)) return null; // ad slot
+      const txt = $(".usertxt", li);
+      const con = $("img.written_dccon, .coment_dccon img", li);
+      const t = txt ? clean(txt.innerText).replace(/\s*-\s*dc (official )?App$/i, "") : con ? "[디시콘" + (con.getAttribute("alt") ? ": " + con.getAttribute("alt") : "") + "]" : oneLine($(".del_reply, .cmt_txtbox", li)?.innerText);
+      if (!t) return null;
+      const w = dcWriter($(".gall_writer", li));
+      return prune({
+        author: w?.name, authorId: w?.id, ip: w?.ip,
+        date: oneLine($(".date_time", li)?.innerText) || undefined,
+        text: cutText(t, 1500),
+        reply: !!li.closest(".reply_list, .reply_box") || undefined,
+        byAuthor: (w && writer && ((w.id && w.id === writer.id) || (!w.id && w.name === writer.name && w.ip === writer.ip))) || undefined,
+      });
+    }).filter(Boolean);
+    const text = body ? readableText(body).replace(/\n?-\s*dc (official )?App\s*$/i, "").trim() : "";
+    return {
+      pageType: "post",
+      title: oneLine($(".title_subject", head)?.innerText) || document.title.split(" - ")[0],
+      main: {
+        gallery: dcGallery(),
+        category: oneLine($(".title_headtext", head)?.innerText).replace(/^\[|\]$/g, "") || undefined,
+        author: writer,
+        date: $(".gall_date", head)?.getAttribute("title") || oneLine($(".gall_date", head)?.innerText),
+        views: num(".gall_count"),
+        recommends: parseCount($("#recommend_view_up_" + no)?.innerText),
+        downvotes: parseCount($("#recommend_view_down_" + no)?.innerText),
+        comments: num(".gall_comment"),
+        text,
+        media: body ? mediaIn(body) : undefined,
+      },
+      comments: opts.comments > 0 && items.length ? { total: num(".gall_comment"), items: items.slice(0, opts.comments) } : undefined,
+    };
+  });
+
+  adapter("dcinside-list", () => isDc() && /\/board\/lists\//.test(location.pathname), async (opts) => {
+    const p = new URLSearchParams(location.search);
+    const rows = $$(".gall_list tbody tr.ub-content").filter((r) => r.getAttribute("data-no"));
+    const items = rows.map((r) => {
+      const a = $(".gall_tit a:not(.reply_numbox)", r);
+      if (!a) return null;
+      const icon = $(".gall_tit em.icon_img", r)?.className || "";
+      const reply = oneLine($(".reply_num", r)?.innerText).match(/\d+/g) || [];
+      const w = dcWriter($(".gall_writer", r));
+      const type = r.getAttribute("data-type") || "";
+      return prune({
+        no: +r.getAttribute("data-no"),
+        subject: oneLine($(".gall_subject", r)?.innerText) || undefined,
+        title: oneLine(a.innerText),
+        url: a.href,
+        comments: reply[0] ? +reply[0] : undefined,
+        author: w?.name, authorId: w?.id, ip: w?.ip,
+        date: $(".gall_date", r)?.getAttribute("title") || oneLine($(".gall_date", r)?.innerText),
+        views: parseCount($(".gall_count", r)?.innerText),
+        recommends: parseCount($(".gall_recommend", r)?.innerText),
+        notice: /notice/.test(type + icon) || undefined,
+        recommended: /recom/.test(type + icon) || undefined,
+        hasImage: /pic|img/.test(type + icon) || undefined,
+        hasVideo: /movie|video/.test(type + icon) || undefined,
+      });
+    }).filter(Boolean);
+    const regular = items.filter((x) => !x.notice);
+    const page = +p.get("page") || 1;
+    const nextA = $$(".bottom_paging_box a").find((a) => +oneLine(a.innerText) === page + 1) || $(".bottom_paging_box a.search_next, .bottom_paging_box a.page_next");
+    const counts = (key) => topCounts(regular.map((x) => x[key]));
+    return {
+      pageType: "list",
+      title: dcGallery(),
+      board: prune({
+        gallery: dcGallery(),
+        id: p.get("id"),
+        mode: p.get("exception_mode") === "recommend" ? "개념글" : p.get("exception_mode") === "notice" ? "공지" : "전체글",
+        subject: oneLine($(".list_array_option .on, .center_box .on")?.innerText) && p.get("search_head") ? oneLine($(".center_box li.on, .center_box a.on")?.innerText) : undefined,
+        search: p.get("s_keyword") || p.get("search_keyword") ? { keyword: p.get("s_keyword") || p.get("search_keyword"), field: p.get("s_type") || p.get("search_type") || undefined } : undefined,
+        page,
+      }),
+      items: items.slice(0, Math.max(opts.items, items.filter((x) => x.notice).length + 1)),
+      facets: prune({ subjects: counts("subject"), authors: counts("author"), dateRange: (() => { const d = regular.map((x) => x.date).filter((x) => /^\d{4}-/.test(x || "")).sort(); return d.length ? [d[0].slice(0, 10), d[d.length - 1].slice(0, 10)] : undefined; })() }),
+      next: nextA ? { url: nextA.href } : undefined,
     };
   });
 
