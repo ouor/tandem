@@ -17,7 +17,16 @@
 - Docs, the `inspect_page` prompt, the `tandem://tool-map` resource and the installer summary point to `browser_read` for understanding pages. `browser_snapshot` is described as the step before acting, not "start here".
 - Rewrote the descriptions of the nine multi-action tools (`history`, `tab_group`, `session`, `storage`, `inspect`, `cookies`, `emulation`, and others).
 
+### Security
+- Tab ownership covers `tabIds` too, so `browser_batch_execute`, `browser_tab_group`, `browser_deduplicate_tabs` and `browser_session` can no longer act on another session's tabs. Unscoped deduplication leaves those tabs open.
+- `browser_save_mhtml` and `browser_watch_page(action:"start")` respect the URL blocklist. `browser_cookies` leaves blocked sites out of `get_all` and refuses them as `url`, `urls` or `domain`.
+- `host.log` records only known-safe argument strings and never tool results. Cookie values and injected scripts were logged in plain text before.
+
 ### Fixed
+- Long non-ASCII text no longer turns into U+FFFD when a character is split between two socket chunks, in either direction.
+- Every tool with an optional `tabId` now falls back to the session's own default tab. `browser_read`, `browser_page_text`, `browser_hover` and others used the active tab, which could belong to another session.
+- Opening a tab no longer reuses or closes another session's blank tab, and a default tab the user closed is replaced on the next call.
+- The publish workflow installs with pnpm from a committed `pnpm-lock.yaml`. CI and publish run the new regression tests (`pnpm test`).
 - `browser_console_logs` returns captured console output, including messages logged before attach.
 - `browser_emulation` overrides (timezone, user agent, location, network, URL blocking) persist instead of ending when the debugger detaches; `browser_execute` shares that debugger session.
 - Fixed tools that failed a full feature sweep: accessibility tree, `dialog_handle`, `inject_script` across navigations, `double_click`, `drag_drop`, `save_mhtml`, URL-scoped cookies, `inspect` version/security/issues, and the `new_window` incognito error. The host now returns tool errors to the caller.

@@ -96,6 +96,18 @@ async function assertUrlAllowed(url) {
   }
 }
 
+/** Cookies have no URL of their own, so test the address each one is sent to. */
+async function isCookieAllowed({ domain = "", path = "/" }) {
+  const address = domain.replace(/^\./, "") + path;
+  try {
+    await assertUrlAllowed(`https://${address}`);
+    await assertUrlAllowed(`http://${address}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function assertTabAllowed(tabId) {
   const tab = tabId ? await chrome.tabs.get(tabId) : await getAgentTab().catch(() => null);
   if (tab?.url) await assertUrlAllowed(tab.url);
@@ -225,7 +237,7 @@ async function handleToolRequest(request) {
       "deduplicate_tabs", "open_batch", "session", "session_save", "session_restore", "notify",
       "storage", "storage_read", "downloads", "recently_closed", "restore_session", "top_sites",
       "reading_list", "reading_list_get", "reading_list_add", "reading_list_remove", "system_info",
-      "speak", "clear_browsing_data", "save_mhtml", "cookies", "inspect", "get_version", "find_tabs",
+      "speak", "clear_browsing_data", "cookies", "inspect", "get_version", "find_tabs",
       "context_events", "watch_page", "watch_page_stop", "watch_idle", "list_fonts", "list_extensions",
       "set_site_permission", "wait_for_navigation", "invalidate_cache", "emulation", "batch_execute", "reload_extension"
     ]);
@@ -903,19 +915,21 @@ async function getOrCreateAgentGroup(tabId) {
 
 const BLANK_TAB_URLS = new Set(["about:blank", "chrome://newtab/", ""]);
 
-async function toolNewTab({ url, active = false }) {
+// protectedTabIds comes from the host: tabs other sessions own, which must not be reused or closed here
+async function toolNewTab({ url, active = false, protectedTabIds = [] }) {
   if (url) await assertUrlAllowed(url);
   const windowId = await getOrCreateAgentWindow();
   const allTabs = await chrome.tabs.query({ windowId });
   let tab;
   // Reuse the lone placeholder tab (about:blank or chrome://newtab/) — avoids double-tab
-  if (allTabs.length === 1 && BLANK_TAB_URLS.has(allTabs[0].url)) {
+  const isSpareBlank = t => BLANK_TAB_URLS.has(t.url) && !protectedTabIds.includes(t.id);
+  if (allTabs.length === 1 && isSpareBlank(allTabs[0])) {
     await chrome.tabs.update(allTabs[0].id, { url: url || "about:blank", active: true });
     tab = await chrome.tabs.get(allTabs[0].id);
   } else {
     tab = await chrome.tabs.create({ url: url || "about:blank", active: true, windowId });
     // Close any leftover blank placeholder tabs so the agent window stays clean
-    for (const bt of allTabs.filter(t => BLANK_TAB_URLS.has(t.url))) {
+    for (const bt of allTabs.filter(isSpareBlank)) {
       await chrome.tabs.remove(bt.id).catch(() => {});
     }
   }
@@ -1520,7 +1534,7 @@ async function toolPageText({ tabId, maxLength = 20000 } = {}) {
   return text.length === maxLength ? text + `\n[truncated at ${maxLength} chars]` : text;
 }
 
-async function toolDeduplicateTabs({ dryRun = true, close = false, windowId, tabIds, includePinned = false } = {}) {
+async function toolDeduplicateTabs({ dryRun = true, close = false, windowId, tabIds, includePinned = false, protectedTabIds = [] } = {}) {
   const allTabs = await chrome.tabs.query(windowId ? { windowId } : {});
   const selectedIds = Array.isArray(tabIds) ? new Set(tabIds.map(Number)) : null;
   const tabs = allTabs.filter(tab => {
@@ -1530,10 +1544,13 @@ async function toolDeduplicateTabs({ dryRun = true, close = false, windowId, tab
   });
   const seen = new Map();
   const toClose = [];
+  const keptForOtherSessions = [];
   for (const tab of tabs) {
     const key = tab.url?.split("#")[0];
     if (!key || ["about:blank", "chrome://newtab/"].includes(key)) continue;
-    if (seen.has(key)) {
+    if (seen.has(key) && protectedTabIds.includes(tab.id)) {
+      keptForOtherSessions.push(tab.id);
+    } else if (seen.has(key)) {
       toClose.push({ id: tab.id, url: tab.url, title: tab.title });
     } else {
       seen.set(key, tab.id);
@@ -1547,7 +1564,8 @@ async function toolDeduplicateTabs({ dryRun = true, close = false, windowId, tab
     dryRun,
     close,
     scope: { windowId: windowId ?? null, tabIds: selectedIds ? [...selectedIds] : null, includePinned },
-    tabs: toClose
+    tabs: toClose,
+    ...(keptForOtherSessions.length && { keptForOtherSessions })
   });
 }
 
@@ -1943,7 +1961,10 @@ async function toolWatchPageStop({ tabId } = {}) {
 }
 
 async function toolWatchPage({ action = "idle", tabId, intervalSeconds, notifyTitle, detectionIntervalSeconds, idleAction } = {}) {
-  if (action === "start") return await toolWatchPageStart({ tabId, intervalSeconds, notifyTitle });
+  if (action === "start") {
+    await assertTabAllowed(tabId ?? null);
+    return await toolWatchPageStart({ tabId, intervalSeconds, notifyTitle });
+  }
   if (action === "stop") return await toolWatchPageStop({ tabId });
   if (action === "idle") return await toolWatchIdle({ detectionIntervalSeconds, action: idleAction || "query" });
   throw new Error("Invalid action. Use start, stop, or idle.");
@@ -2289,7 +2310,10 @@ async function toolGetAllCookies({ tabId, domain } = {}) {
   const tid = await _getAnyTabId(tabId);
   return await _withDebugger(tid, async (target) => {
     const { cookies } = await cdpSend(target, 'Network.getAllCookies');
-    const filtered = domain ? cookies.filter(c => c.domain.includes(domain)) : cookies;
+    const matching = domain ? cookies.filter(c => c.domain.includes(domain)) : cookies;
+    // This reads the whole cookie jar, not just the checked tab's site
+    const allowed = await Promise.all(matching.map(isCookieAllowed));
+    const filtered = matching.filter((_, i) => allowed[i]);
     return JSON.stringify(filtered.map(c => ({
       name: c.name, value: c.value, domain: c.domain, path: c.path,
       httpOnly: c.httpOnly, secure: c.secure, expires: c.expires, sameSite: c.sameSite,
@@ -2325,9 +2349,11 @@ async function toolDeleteCookies({ tabId, name, domain, url } = {}) {
 }
 
 async function toolCookies({ action = "get", ...args } = {}) {
+  // The cookie's target site must be allowed too, not only the tab the call goes through
+  for (const url of [args.url, ...(args.urls ?? [])]) await assertUrlAllowed(url);
+  if (args.domain) await assertUrlAllowed(`https://${args.domain.replace(/^\./, "")}${args.path || "/"}`);
   if (action === "get") {
     await assertTabAllowed(args.tabId ?? null);
-    if (args.url) await assertUrlAllowed(args.url);
     const urls = args.urls ?? (args.url ? [args.url] : undefined);
     const raw = JSON.parse(await toolGetCookies({ ...args, urls }));
     return JSON.stringify(args.name ? raw.filter(c => c.name === args.name) : raw);
@@ -2345,7 +2371,6 @@ async function toolCookies({ action = "get", ...args } = {}) {
   if (action === "delete") {
     const tabId = await _getAnyTabId(args.tabId);
     await assertTabAllowed(tabId);
-    if (args.url) await assertUrlAllowed(args.url);
     return await toolDeleteCookies({ ...args, tabId });
   }
   throw new Error("Invalid action. Use get, get_all, set, or delete.");

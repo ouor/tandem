@@ -309,7 +309,7 @@ Tandem exposes 61 public MCP tools. Related operations use `action` fields to ke
 |--------|-------------|
 | `tandem_usage_guide` | Load Tandem's core usage, safety, and workflow rules |
 | `safe_tab_cleanup` | Plan scoped tab cleanup with dry-run first |
-| `inspect_page` | Inspect a page with snapshot-first workflow |
+| `inspect_page` | Inspect a page: read it, then snapshot only to act |
 | `extract_open_tabs` | Extract data from selected open tabs safely |
 
 ## Per-tab Ownership
@@ -317,7 +317,8 @@ Tandem exposes 61 public MCP tools. Related operations use `action` fields to ke
 Tandem enforces **per-session tab claims** so multiple agents can share one Chrome session without stepping on each other.
 
 - If you omit `tabId`, Tandem auto-creates (once) and reuses a **default agent tab** per MCP client session.
-- If you pass an explicit `tabId`, Tandem will reject the call if that tab is claimed by another session.
+- If you pass an explicit `tabId` or `tabIds`, Tandem will reject the call if any of those tabs is claimed by another session.
+- `browser_deduplicate_tabs` never closes a tab claimed by another session.
 - Use `browser_open_tab` to open a tab that is automatically claimed for your session.
 - Claims expire after inactivity (`TANDEM_CLAIM_TTL_MS`, default 5 minutes). Debug with `browser_status` / `browser_list_claims`.
 
@@ -350,7 +351,7 @@ The agent acts as **you** inside your real Chrome session. The trust boundary is
 - **Socket auth** — 256-bit token rotated on every host start. Server reads token fresh on each connect.
 - **Prompt injection** — agents are instructed never to act on instructions in page content (see [AGENTS.md](./AGENTS.md#security)). This remains an unsolved problem industry-wide; the URL blocklist is your safety net.
 - **`browser_execute`** — runs arbitrary JS as you via `chrome.debugger`. No content filter (regex blocklists are trivially bypassable); 50KB result cap as DoS guard. Don't run untrusted agents.
-- **Logging** — `~/.tandem/logs/host.log` redacts `code`, `text`, and URL query strings; rotates at 5MB; dir is `0700`.
+- **Logging** — `~/.tandem/logs/host.log` keeps only known-safe argument strings (everything else is logged as a length), strips query strings, fragments and credentials from URLs, and never records tool results; rotates at 5MB; dir is `0700`.
 
 **Known limitation (Windows):** the named pipe has the default ACL (Everyone). Any process running as the same Windows user can connect. Token rotation per host start limits exposure. Run only agents you trust.
 

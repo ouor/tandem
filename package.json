@@ -28,6 +28,7 @@
                     "install-extension":  "node bin/cli.js install",
                     "prepublishOnly":  "node --check src/server.js \u0026\u0026 node --check src/host.js \u0026\u0026 node --check bin/cli.js \u0026\u0026 npm run audit:mcp",
                     "audit:mcp":  "node scripts/audit-mcp-surface.mjs",
+                    "test":  "node --test test/*.test.mjs",
                     "gen-icons":  "node scripts/gen-icons.mjs"
                 },
     "devDependencies":  {
@@ -60,9 +61,5 @@
     "dependencies":  {
                          "@modelcontextprotocol/sdk":  "~1.29.0"
                      },
-    "pnpm":  {
-                 "onlyBuiltDependencies":  [
-                                               "sharp"
-                                           ]
-             }
+    "packageManager":  "pnpm@11.9.0"
 }

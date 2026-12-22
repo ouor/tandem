@@ -36,9 +36,10 @@ function readVersion() {
 const version = readVersion();
 
 const BASE_DIR = join(homedir(), ".tandem");
-const SOCKET_PATH = platform() === "win32"
+// TANDEM_SOCKET_PATH lets tests run beside a live host (the Windows pipe name is global)
+const SOCKET_PATH = process.env.TANDEM_SOCKET_PATH || (platform() === "win32"
   ? "\\\\.\\pipe\\tandem"
-  : join(BASE_DIR, "browser.sock");
+  : join(BASE_DIR, "browser.sock"));
 const TOKEN_PATH = join(BASE_DIR, "auth.token");
 
 function loadToken() {
@@ -146,6 +147,8 @@ function _doConnect(retries, delayMs) {
   return new Promise((resolve, reject) => {
     const attempt = (retriesLeft) => {
       const sock = createConnection(SOCKET_PATH);
+      // Decode across chunks: a multibyte character can straddle two "data" events
+      sock.setEncoding("utf8");
 
       sock.on("connect", () => {
         sock.write(JSON.stringify({ type: "auth", token: loadToken(), sessionId: clientSessionId }) + "\n");
@@ -159,7 +162,7 @@ function _doConnect(retries, delayMs) {
       });
 
       sock.on("data", (data) => {
-        buffer += data.toString();
+        buffer += data;
         const lines = buffer.split("\n");
         buffer = lines.pop() || "";
         for (const line of lines) {
@@ -1082,7 +1085,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: "browser_cookies",
       description: "Read or change the user's real cookies (they hold logins, so treat values as secrets and never send them anywhere). Set action to one of:\n" +
         "- get: cookies for one site. Give url (or urls), optionally name to get just one cookie. Without url it uses the tab's page. Example: {action:\"get\", url:\"https://example.com\", name:\"session\"}\n" +
-        "- get_all: every cookie in the browser. Optional domain filter (substring). Avoid: output is large and sensitive.\n" +
+        "- get_all: every cookie in the browser. Optional domain filter (substring). Cookies of blocked sites (banking, email…) are left out. Avoid: output is large and sensitive.\n" +
         "- set: create or overwrite a cookie. Needs name and value, plus url or domain (default: the tab's URL). Optional path, secure, httpOnly, sameSite, expirationDate (Unix seconds). Example: {action:\"set\", url:\"https://example.com\", name:\"theme\", value:\"dark\"}\n" +
         "- delete: remove a cookie. Needs name, plus url or domain.",
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },

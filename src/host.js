@@ -125,8 +125,15 @@ function checkClaim(tabId, sessionId) {
   return { ok: false, error: `Tab ${tabId} is owned by another session (${existing.sessionId})` };
 }
 
+/** Tabs claimed by other sessions, for tools that close or reuse tabs they pick themselves. */
+function tabsOwnedByOthers(sessionId) {
+  return [...claims].filter(([, info]) => info.sessionId !== sessionId).map(([tabId]) => tabId);
+}
+
 function setClaim(tabId, sessionId) {
   const existing = claims.get(tabId);
+  // A forced claim takes the tab away from its old owner, default tab included
+  if (existing && existing.sessionId !== sessionId) clearDefaultTab(existing.sessionId, tabId);
   claims.set(tabId, {
     sessionId,
     claimedAt: existing ? existing.claimedAt : nowIso(),
@@ -169,35 +176,47 @@ try { chmodSync(TOKEN_PATH, 0o600); } catch {}
 // Logging — with redaction and size-based rotation
 // ============================================================================
 
-const REDACT_FIELDS = new Set(["code", "text", "password"]);
+// Allowlist, so a new tool argument is redacted until someone decides it is safe to log.
+const LOGGABLE_STRING_FIELDS = new Set([
+  "action", "area", "color", "dataTypes", "event", "idleAction", "locale", "modifiers", "preset", "role",
+  "sameSite", "selector", "setting", "since", "sourceSelector", "storageTypes", "store", "targetSelector", "timezoneId",
+]);
+const URL_FIELDS = new Set(["url", "urls"]);
+// Redacted whatever their type (a cookie value may arrive as a number)
+const SECRET_FIELDS = new Set(["value", "code", "text", "password", "script", "promptText"]);
+
+// Query strings, fragments and user:pass@ often hold session tokens
+function redactUrl(url) {
+  if (/^(data|javascript|blob):/i.test(url)) return `${url.slice(0, url.indexOf(":"))}:[REDACTED]`;
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1[REDACTED]@").replace(/([?#]).*$/s, "$1[REDACTED]");
+}
+
+function redactValue(key, v) {
+  if (v == null) return v;
+  if (SECRET_FIELDS.has(key)) return typeof v === "string" ? `[REDACTED ${v.length} chars]` : "[REDACTED]";
+  if (typeof v === "string") {
+    if (URL_FIELDS.has(key)) return redactUrl(v);
+    return LOGGABLE_STRING_FIELDS.has(key) ? v : `[REDACTED ${v.length} chars]`;
+  }
+  if (Array.isArray(v)) return v.map(item => redactValue(key, item));
+  if (typeof v === "object") return redactArgs(v);
+  return v;
+}
 
 function redactArgs(args) {
   if (!args || typeof args !== "object") return args;
-  const out = {};
-  for (const [k, v] of Object.entries(args)) {
-    if (REDACT_FIELDS.has(k) && typeof v === "string") {
-      out[k] = `[REDACTED ${v.length} chars]`;
-    } else if (k === "url" && typeof v === "string") {
-      // Strip query string — session tokens often live in URL params
-      const qIdx = v.indexOf("?");
-      out[k] = qIdx >= 0 ? v.slice(0, qIdx) + "?[REDACTED]" : v;
-    } else {
-      out[k] = v;
-    }
-  }
-  return out;
+  return Object.fromEntries(Object.entries(args).map(([k, v]) => [k, redactValue(k, v)]));
 }
 
 function summarizeMessage(msg) {
   if (!msg || typeof msg !== "object") return JSON.stringify(msg);
-  const safe = { ...msg };
-  if (safe.args) safe.args = redactArgs(safe.args);
-  if (safe.result && typeof safe.result === "string" && safe.result.length > 200) {
-    safe.result = `[${safe.result.length} bytes]`;
-  }
-  // Tool responses carry page data, cookies and bookmarks in result.content — never log it in full
-  if (safe.result && typeof safe.result.content === "string" && safe.result.content.length > 200) {
-    safe.result = { ...safe.result, content: `[${safe.result.content.length} bytes]` };
+  const safe = { type: msg.type, id: msg.id, tool: msg.tool };
+  if (msg.args) safe.args = redactArgs(msg.args);
+  // Tool results carry page data, cookies and bookmarks — log only their size, however short
+  if (msg.result !== undefined) safe.result = `[${(JSON.stringify(msg.result?.content ?? msg.result) ?? "").length} chars]`;
+  if (msg.error) {
+    const text = String(msg.error.content ?? msg.error.message ?? "error");
+    safe.error = text.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"']+/gi, redactUrl).slice(0, 200);
   }
   return JSON.stringify(safe);
 }
@@ -252,7 +271,8 @@ process.stdin.on("data", (chunk) => {
         messageQueue.push(msg);
       }
     } catch (e) {
-      log("Failed to parse message:", e.message);
+      // e.message quotes the input, which may hold page data
+      log(`Failed to parse message (${len} bytes)`);
     }
   }
 });
@@ -290,9 +310,10 @@ function writeMessage(message) {
 // MCP Server Connection
 // ============================================================================
 
-const SOCKET_PATH = platform() === "win32"
+// TANDEM_SOCKET_PATH lets tests run beside a live host (the Windows pipe name is global)
+const SOCKET_PATH = process.env.TANDEM_SOCKET_PATH || (platform() === "win32"
   ? "\\\\.\\pipe\\tandem"
-  : join(homedir(), ".tandem", "browser.sock");
+  : join(homedir(), ".tandem", "browser.sock"));
 
 // Multi-client: each connected MCP server gets a unique clientId
 let nextClientId = 0;
@@ -355,7 +376,35 @@ const IMPLICIT_DEFAULT_TAB_TOOLS = new Set([
   "scroll",
   "wait_for_selector",
   "keyboard",
+  "read",
+  "view_media",
+  "page_text",
+  "print_to_pdf",
+  "performance",
+  "save_mhtml",
+  "console_logs",
+  "snapshot_cached",
+  "hover",
+  "select_option",
+  "double_click",
+  "right_click",
+  "drag_drop",
+  "dialog_handle",
+  "inject_script",
+  "cookies",
+  "emulation",
 ]);
+
+// Multi-action tools where only some actions work on a tab. The default action matches background.js.
+const IMPLICIT_DEFAULT_TAB_ACTIONS = {
+  storage: (action = "read_extension") => action !== "read_extension",
+  inspect: (action = "dom") => action !== "version",
+  watch_page: (action = "idle") => action === "start",
+};
+
+function usesDefaultTab(tool, args) {
+  return IMPLICIT_DEFAULT_TAB_TOOLS.has(tool) || !!IMPLICIT_DEFAULT_TAB_ACTIONS[tool]?.(args.action);
+}
 
 // Host-only/broker-like tools
 const HOST_ONLY_TOOLS = new Set(["status", "list_claims", "claim_tab", "release_tab", "open_tab"]);
@@ -382,8 +431,10 @@ function connectToMcpServer(attempt = 1) {
     }, 5000);
 
     let buffer = "";
+    // Decode across chunks: a multibyte character can straddle two "data" events
+    socket.setEncoding("utf8");
     socket.on("data", (data) => {
-      buffer += data.toString();
+      buffer += data;
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
       for (const line of lines) {
@@ -414,7 +465,8 @@ function connectToMcpServer(attempt = 1) {
             if (msg.type === "tool_request") respondToolError(clientId, msg.id, e.message);
           });
         } catch (e) {
-          log("Failed to parse MCP message:", e.message);
+          // e.message quotes the input, which may hold secrets
+          log(`Failed to parse MCP message (${line.length} chars)`);
         }
       }
     });
@@ -477,8 +529,22 @@ async function handleMcpMessage(clientId, message) {
 
     // Explicit tabId (when present) must respect ownership for ALL non-host-only tools.
     // This prevents bypass via tab management tools like close/switch.
-    const rawTabId = args?.tabId;
-    const explicitTabId = Number.isFinite(rawTabId) ? Number(rawTabId) : null;
+    let explicitTabId = null;
+    if (args.tabId != null) {
+      explicitTabId = Number(args.tabId);
+      if (!Number.isInteger(explicitTabId) || explicitTabId <= 0) {
+        return respondToolError(clientId, mcpId, "tabId must be a positive integer");
+      }
+    }
+
+    // So must every tab in a tabIds list (batch_execute, tab_group, deduplicate_tabs, session).
+    if (Array.isArray(args.tabIds)) {
+      for (const tabId of args.tabIds.map(Number)) {
+        const claimCheck = checkClaim(tabId, sessionId);
+        if (!claimCheck.ok) return respondToolError(clientId, mcpId, claimCheck.error);
+      }
+      for (const tabId of args.tabIds.map(Number)) if (claims.has(tabId)) touchClaim(tabId, sessionId);
+    }
 
     // Host-only tools
     if (tool === "status") {
@@ -519,7 +585,7 @@ async function handleMcpMessage(clientId, message) {
     }
 
     if (tool === "open_tab") {
-      const res = await sendExtensionTool("new_tab", { url: args.url || "about:blank", active: !!args.active });
+      const res = await sendExtensionTool("new_tab", { url: args.url || "about:blank", active: !!args.active, protectedTabIds: tabsOwnedByOthers(sessionId) });
       let parsed;
       try { parsed = JSON.parse(res); } catch { parsed = null; }
       const tabId = parsed?.tabId;
@@ -532,7 +598,7 @@ async function handleMcpMessage(clientId, message) {
     // Treat tab-creating tools as implicitly claiming the returned tab.
     // Otherwise later tool calls with that tabId will fail the ownership check.
     if (tool === "new_tab") {
-      const res = await sendExtensionTool("new_tab", args);
+      const res = await sendExtensionTool("new_tab", { ...args, protectedTabIds: tabsOwnedByOthers(sessionId) });
       let parsed;
       try { parsed = JSON.parse(res); } catch { parsed = null; }
       const tabId = parsed?.tabId;
@@ -557,6 +623,9 @@ async function handleMcpMessage(clientId, message) {
 
     // For non-host-only tools, enforce/assign tabId as needed.
     let forwardedArgs = { ...args };
+    if (explicitTabId != null) forwardedArgs.tabId = explicitTabId;
+    // Without tabIds this tool picks tabs across the browser, so tell it which ones to leave open.
+    if (tool === "deduplicate_tabs") forwardedArgs.protectedTabIds = tabsOwnedByOthers(sessionId);
 
     if (!HOST_ONLY_TOOLS.has(tool)) {
       // If tabId is required, fail fast.
@@ -570,7 +639,7 @@ async function handleMcpMessage(clientId, message) {
         if (!claimCheck.ok) return respondToolError(clientId, mcpId, claimCheck.error);
         touchClaim(explicitTabId, sessionId);
         setDefaultTab(sessionId, explicitTabId);
-      } else if (IMPLICIT_DEFAULT_TAB_TOOLS.has(tool)) {
+      } else if (usesDefaultTab(tool, args)) {
         // If omitted, pin to this session's default tab so tools are stable.
         const tabId = await ensureSessionTab(sessionId);
         forwardedArgs.tabId = tabId;
@@ -623,8 +692,14 @@ function respondToolError(clientId, mcpId, content) {
 
 async function ensureSessionTab(sessionId) {
   const state = getSessionState(sessionId);
-  if (state?.defaultTabId) return state.defaultTabId;
-  const res = await sendExtensionTool("new_tab", { url: "about:blank", active: false });
+  if (state.defaultTabId) return state.defaultTabId;
+  // Parallel first calls share one new tab
+  state.creatingTab ??= createSessionTab(sessionId).finally(() => { state.creatingTab = null; });
+  return state.creatingTab;
+}
+
+async function createSessionTab(sessionId) {
+  const res = await sendExtensionTool("new_tab", { url: "about:blank", active: false, protectedTabIds: tabsOwnedByOthers(sessionId) });
   let parsed;
   try { parsed = JSON.parse(res); } catch { parsed = null; }
   const tabId = parsed?.tabId;
@@ -664,6 +739,10 @@ async function handleChromeMessage(message) {
         // Robust claim cleanup: use the request we sent, not string parsing.
         if (!message.error && pending.tool === "close_tab" && Number.isFinite(pending.tabId)) {
           releaseClaim(Number(pending.tabId));
+        }
+        // The tab was closed outside Tandem: forget it, so the next call without tabId gets a new one.
+        if (pending.tabId != null && message.error?.content?.includes(`No tab with id: ${pending.tabId}`)) {
+          releaseClaim(pending.tabId);
         }
 
         sendToClient(pending.clientId, {
