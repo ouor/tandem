@@ -254,7 +254,7 @@ Tandem exposes 61 public MCP tools. Related operations use `action` fields to ke
 | `browser_close_tab` | Close a tab |
 | `browser_switch_tab` | Focus a tab |
 | `browser_new_window` | Open a new browser window |
-| `browser_open_batch` | Open up to 20 URLs |
+| `browser_open_batch` | Open up to 20 URLs at once, for different sites (pages of one site go one by one in a single tab) |
 | `browser_deduplicate_tabs` | Find and close duplicate-URL tabs; dry-run by default |
 | `browser_tab_group` | List, create, update, or move tab groups via `action` |
 

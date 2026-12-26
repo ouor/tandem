@@ -10,6 +10,7 @@
 - `browser_dev_reload_extension` (only with `TANDEM_DEV=1`) to reload the extension during development.
 
 **Agent guidance**
+- Agents are told to use one tab per site, wait 1–3 seconds between page loads, and stop when a site shows a block page, so research no longer gets the user blocked.
 - Server instructions now map goals to tools and state the safety rules, so clients that show only tool names still route correctly.
 - One shared skill at `skills/tandem/SKILL.md`, copied to `.claude/`, `.codex/` and `.opencode/`. The installer copies it into `~/.claude/skills`, `~/.codex/skills`, `~/.config/opencode/skills` and `~/.agents/skills` when those programs are present. `uninstall` removes it, and `doctor` checks that each copy is current.
 

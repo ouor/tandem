@@ -1,6 +1,6 @@
 ---
 name: tandem
-description: Use the Tandem browser MCP tools (browser_*) to read, watch and act on web pages in the user's real Chrome. Covers which tool to pick (browser_read to understand a page, browser_view_media for images and video, browser_snapshot before clicking or typing), tab etiquette, hand-off and safety rules.
+description: Use the Tandem browser MCP tools (browser_*) to read, watch and act on web pages in the user's real Chrome. Covers which tool to pick (browser_read to understand a page, browser_view_media for images and video, browser_snapshot before clicking or typing), pacing so sites don't block the user, tab etiquette, hand-off and safety rules.
 license: MIT
 ---
 
@@ -33,6 +33,24 @@ browser_navigate(tabId, next.url) + browser_read(tabId)   → next page of searc
 - `pageType`: video, post, feed, search, list, index, repo, profile or generic. `filters` are the search options on the page; `facets` are counted over the returned items.
 - No cursor in the result means nothing more can be loaded.
 - `truncated: true` means long texts or list tails were cut to fit `maxChars` (default 12000); raise it if you need more.
+
+## Pacing: one tab per site
+
+Many page loads at once look like a bot, and the site then blocks **the user**, not just you. Go through a site the way a person would:
+
+```
+browser_open_tab("https://www.google.com/search?q=first+query")
+browser_read                       ← finish reading before moving on
+browser_wait(ms=2000)              ← 1000–3000 ms between page loads on the same site
+browser_navigate("https://www.google.com/search?q=second+query")   ← same tab
+browser_read
+```
+
+- The same goes for forum threads, articles and result pages: read one, wait at least 1 second, then navigate the same tab to the next.
+- Never open several pages of one site at once: no `browser_open_batch`, no parallel calls, no subagents sharing one site.
+- Different sites may each have their own tab (e.g. one for Google, one for XDA).
+- Pick the few results that matter instead of opening them all.
+- CAPTCHA, "unusual traffic", 403 or 429 page: stop using that site and tell the user. Don't retry or switch tabs to get around it.
 
 ## Images and video
 

@@ -11,6 +11,24 @@ browser_read(tabId, cursor) → the next batch of comments or results
 ```
 `browser_read` strips navigation, ads and footers and loads lazy content (comments, feed items) on its own, so you never need to scroll or click "more" just to read. Use it to understand a page; use `browser_snapshot` when you need selectors to act on.
 
+### Pacing: one tab per site
+
+Many page loads at once look like a bot, and the site then blocks **the user**, not just you. Go through a site the way a person would:
+
+```
+browser_open_tab("https://www.google.com/search?q=first+query")
+browser_read                       ← finish reading before moving on
+browser_wait(ms=2000)              ← 1000–3000 ms between page loads on the same site
+browser_navigate("https://www.google.com/search?q=second+query")   ← same tab
+browser_read
+```
+
+- The same goes for forum threads, articles and result pages: read one, wait at least 1 second, then navigate the same tab to the next.
+- Never open several pages of one site at once: no `browser_open_batch`, no parallel calls, no subagents sharing one site.
+- Different sites may each have their own tab (e.g. one for Google, one for XDA).
+- Pick the few results that matter instead of opening them all.
+- CAPTCHA, "unusual traffic", 403 or 429 page: stop using that site and tell the user. Don't retry or switch tabs to get around it.
+
 ### See images and videos with browser_view_media
 ```
 browser_read(tabId) → main.media: [{ id: "m1", kind: "image" }, { id: "m2", kind: "video", duration: "0:42" }]
