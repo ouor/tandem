@@ -401,9 +401,9 @@ ${color("cyan", color("bright", "╚══════════════�
   } else {
     log(`
 ${color("bright", "Usage:")}
-  npx @felixisaac/tandem install     Install extension and native host
-  npx @felixisaac/tandem doctor      Diagnose local setup
-  npx @felixisaac/tandem uninstall   Remove native host registration
+  node bin/cli.js install     Install extension and native host
+  node bin/cli.js doctor      Diagnose local setup
+  node bin/cli.js uninstall   Remove native host registration
 
 ${color("bright", "After installation:")}
   Configure your agent to run: node ~/.tandem/server.js
@@ -843,7 +843,7 @@ async function doctor() {
 
   log("");
   if (failed) {
-    warn(`${failed} check(s) need attention. Re-run: npx @felixisaac/tandem install`);
+    warn(`${failed} check(s) need attention. Re-run: node bin/cli.js install`);
   } else {
     success("All checks passed. Try /mcp in Claude Code.");
   }

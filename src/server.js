@@ -1429,7 +1429,7 @@ function readAgentsGuide() {
   for (const p of [join(__dirname, "AGENTS.md"), join(__dirname, "../AGENTS.md")]) {
     try { return readFileSync(p, "utf8"); } catch {}
   }
-  throw new Error("AGENTS.md not found — reinstall with: npx @felixisaac/tandem install");
+  throw new Error("AGENTS.md not found — reinstall from https://github.com/ouor/tandem with: node bin/cli.js install");
 }
 
 function readSkillGuide() {

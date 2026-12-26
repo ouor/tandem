@@ -1,6 +1,6 @@
 # Tandem
 
-> A hardened, multi-agent fork of [opencode-browser](https://github.com/benjaminshafii/opencode-browser) by Benjamin Shafii.
+> A fork of [Tandem](https://github.com/FelixIsaac/tandem) by Felix Isaac Lim, itself a hardened, multi-agent fork of [opencode-browser](https://github.com/benjaminshafii/opencode-browser) by Benjamin Shafii.
 
 Browser automation for AI agents via Chrome extension + Native Messaging. Works with Claude Code, OpenCode, Cursor, Windsurf, VS Code Copilot, Gemini CLI, Codex, and any MCP-compatible agent.
 
@@ -29,29 +29,35 @@ Tandem is for agents that need a real local Chrome session without taking over t
 
 ## Installation
 
+Needs Git and Node.js 18 or newer.
+
 ```bash
-npx @felixisaac/tandem install
+git clone https://github.com/ouor/tandem.git
+cd tandem
+node bin/cli.js install
 ```
+
+This fork is not on npm: `npx @felixisaac/tandem` installs the original project, without this fork's features and fixes. To update, run `git pull` and then `node bin/cli.js install` again, and reload the extension in Chrome.
 
 The installer:
 1. Copies the extension to `~/.tandem/extension/`
 2. Opens Chrome so you can load the unpacked extension
 3. Registers the native messaging host for Chrome and optionally Edge, Brave, or Vivaldi
-4. Installs runtime agent guides under `~/.tandem/`, and the `tandem` skill into the skill folders of the agent programs it finds (`~/.claude/skills`, `~/.codex/skills`, `~/.config/opencode/skills`, `~/.agents/skills`); `tandem doctor` reports whether each copy is current
+4. Installs runtime agent guides under `~/.tandem/`, and the `tandem` skill into the skill folders of the agent programs it finds (`~/.claude/skills`, `~/.codex/skills`, `~/.config/opencode/skills`, `~/.agents/skills`); `node bin/cli.js doctor` reports whether each copy is current
 5. Optionally updates your agent config file
 
-Run diagnostics any time:
+Run diagnostics any time, from the cloned folder:
 
 ```bash
-npx @felixisaac/tandem doctor
+node bin/cli.js doctor
 ```
 
 ## First-Time Setup
 
-1. Run the installer:
+1. Run the installer from the cloned folder (see [Installation](#installation)):
 
    ```bash
-   npx @felixisaac/tandem install
+   node bin/cli.js install
    ```
 
 2. Load the Chrome extension when prompted:
@@ -366,7 +372,7 @@ The agent acts as **you** inside your real Chrome session. The trust boundary is
 ## Uninstall
 
 ```bash
-npx @felixisaac/tandem uninstall
+node bin/cli.js uninstall
 ```
 
 Then remove the extension from Chrome and optionally delete `~/.tandem/`.
@@ -379,4 +385,4 @@ Then remove the extension from Chrome and optionally delete `~/.tandem/`.
 
 ## License
 
-MIT — forked from [benjaminshafii/opencode-browser](https://github.com/benjaminshafii/opencode-browser)
+MIT — forked from [FelixIsaac/tandem](https://github.com/FelixIsaac/tandem), which was forked from [benjaminshafii/opencode-browser](https://github.com/benjaminshafii/opencode-browser)

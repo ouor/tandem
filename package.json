@@ -52,12 +52,12 @@
     "license":  "MIT",
     "repository":  {
                        "type":  "git",
-                       "url":  "git+https://github.com/felixisaac/tandem.git"
+                       "url":  "git+https://github.com/ouor/tandem.git"
                    },
     "bugs":  {
-                 "url":  "https://github.com/felixisaac/tandem/issues"
+                 "url":  "https://github.com/ouor/tandem/issues"
              },
-    "homepage":  "https://github.com/felixisaac/tandem#readme",
+    "homepage":  "https://github.com/ouor/tandem#readme",
     "dependencies":  {
                          "@modelcontextprotocol/sdk":  "~1.29.0"
                      },
