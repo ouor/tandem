@@ -11,6 +11,7 @@
 
 **Agent guidance**
 - Agents are told to use one tab per site, wait 1–3 seconds between page loads, and stop when a site shows a block page, so research no longer gets the user blocked.
+- Agents are told to search with a site's own search box instead of building `/search?q=…` URLs.
 - Server instructions now map goals to tools and state the safety rules, so clients that show only tool names still route correctly.
 - One shared skill at `skills/tandem/SKILL.md`, copied to `.claude/`, `.codex/` and `.opencode/`. The installer copies it into `~/.claude/skills`, `~/.codex/skills`, `~/.config/opencode/skills` and `~/.agents/skills` when those programs are present. `uninstall` removes it, and `doctor` checks that each copy is current.
 
@@ -24,6 +25,9 @@
 - `host.log` records only known-safe argument strings and never tool results. Cookie values and injected scripts were logged in plain text before.
 
 ### Fixed
+- `browser_keyboard` keys now take effect: Enter submits forms and searches, ctrl+a selects, characters and Backspace edit. It sends real key input to visible tabs and performs the key's action in hidden ones, where Chrome drops real input. Before, Enter in a plain search box did nothing.
+- `browser_snapshot` always lists text fields, even deeply nested ones such as YouTube's search box.
+- `browser_type` works on React inputs, and `clear:true` also clears rich-text fields.
 - Long non-ASCII text no longer turns into U+FFFD when a character is split between two socket chunks, in either direction.
 - Every tool with an optional `tabId` now falls back to the session's own default tab. `browser_read`, `browser_page_text`, `browser_hover` and others used the active tab, which could belong to another session.
 - Opening a tab no longer reuses or closes another session's blank tab, and a default tab the user closed is replaced on the next call.

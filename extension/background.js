@@ -446,16 +446,15 @@ async function toolType({ selector, text, tabId, clear = false }) {
       if (!element) return { success: false, error: `Element not found: ${sel}. Call browser_wait_for_selector('${sel}') first, or browser_snapshot to find the correct selector.` };
 
       element.focus();
-      if (shouldClear) {
-        element.value = "";
-      }
       
-      // For input/textarea, set value directly
       if (element.tagName === "INPUT" || element.tagName === "TEXTAREA") {
-        element.value = element.value + txt;
+        // The prototype's setter, because React ignores changes made through the element's own one.
+        const proto = element.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, "value").set.call(element, (shouldClear ? "" : element.value) + txt);
         element.dispatchEvent(new Event("input", { bubbles: true }));
         element.dispatchEvent(new Event("change", { bubbles: true }));
       } else if (element.isContentEditable) {
+        if (shouldClear) document.execCommand("selectAll", false);
         document.execCommand("insertText", false, txt);
       }
       
@@ -563,8 +562,17 @@ async function toolSnapshot({ tabId }) {
         el.removeAttribute("data-tandem-snap");
       }
 
+      // Fields to type in are listed however deep they sit (YouTube's search box is below level 10).
+      const fields = new Set(document.querySelectorAll(
+        'input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="image"], [type="reset"]), textarea, select, [contenteditable=""], [contenteditable="true"]'));
+      const aroundFields = new Set();
+      for (const field of fields) {
+        for (let el = field; el && !aroundFields.has(el); el = el.parentElement) aroundFields.add(el);
+      }
+
       function buildSnapshot(element, depth = 0, uid = 0) {
-        if (depth > 10) return { nodes: [], nextUid: uid };
+        const tooDeep = depth > 10;
+        if (tooDeep && !aroundFields.has(element)) return { nodes: [], nextUid: uid };
         
         const nodes = [];
         const style = window.getComputedStyle(element);
@@ -587,7 +595,7 @@ async function toolSnapshot({ tabId }) {
         const rect = element.getBoundingClientRect();
         const isVisible = rect.width > 0 && rect.height > 0;
         
-        if (isVisible && (isInteractive || element.innerText?.trim())) {
+        if (isVisible && (tooDeep ? fields.has(element) : isInteractive || element.innerText?.trim())) {
           const node = {
             uid: `e${uid}`,
             role: getRole(element),
@@ -620,6 +628,7 @@ async function toolSnapshot({ tabId }) {
           }
           
           nodes.push(node);
+          if (fields.has(element)) fieldNodes.add(node);
           uid++;
         }
         
@@ -632,8 +641,10 @@ async function toolSnapshot({ tabId }) {
         return { nodes, nextUid: uid };
       }
       
+      const fieldNodes = new Set();
       const { nodes } = buildSnapshot(document.body);
-      const sliced = nodes.slice(0, 500);
+      let room = 500 - Math.min(fieldNodes.size, 100); // the cap must not cut the fields off
+      const sliced = nodes.length <= 500 ? nodes : nodes.filter(n => fieldNodes.has(n) || room-- > 0).slice(0, 500);
 
       return {
         url: window.location.href,
@@ -985,30 +996,94 @@ async function toolWaitForSelector({ selector, tabId, timeout = 10000 }) {
   throw new Error(`Timeout: "${selector}" not found after ${timeout}ms. Call browser_snapshot to see current DOM state and find the correct selector.`);
 }
 
+const KEY_CODES = {
+  Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, " ": 32, PageUp: 33, PageDown: 34, End: 35, Home: 36,
+  ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Insert: 45,
+};
+
+/** CDP Input.dispatchKeyEvent parameters for a key name such as Enter, a or F5. */
+function keyEventParams(key, modifiers = []) {
+  if (key === "Space") key = " ";
+  const has = m => modifiers.includes(m);
+  const letter = /^[a-z]$/i.test(key), digit = /^[0-9]$/.test(key), fn = /^F([1-9]|1[0-2])$/.exec(key);
+  if (letter && has("shift")) key = key.toUpperCase();
+  const params = {
+    key,
+    code: letter ? `Key${key.toUpperCase()}` : digit ? `Digit${key}` : key === " " ? "Space" : key.length > 1 ? key : "",
+    windowsVirtualKeyCode: KEY_CODES[key] || (letter || digit ? key.toUpperCase().charCodeAt(0) : fn ? 111 + Number(fn[1]) : 0),
+    modifiers: (has("alt") ? 1 : 0) | (has("ctrl") ? 2 : 0) | (has("meta") ? 4 : 0) | (has("shift") ? 8 : 0),
+  };
+  const shortcut = has("ctrl") || has("meta") || has("alt");
+  if (key === "Enter") params.text = "\r"; // without text Chrome does not submit forms or add a line
+  else if (key.length === 1 && !shortcut) params.text = key;
+  if (key.toLowerCase() === "a" && (has("ctrl") || has("meta"))) params.commands = ["selectAll"];
+  return params;
+}
+
+/**
+ * Runs in the page. Focuses the target and, in a hidden page, does what the key would do: Chrome drops
+ * real key input there, and script-made events alone have no default action (no submit, no text).
+ */
+function pressKeyInPage(sel, params) {
+  const target = sel ? document.querySelector(sel) : document.activeElement || document.body;
+  if (!target) return { success: false, error: `Element not found: ${sel}. Call browser_snapshot to find the correct selector.` };
+  if (sel && document.activeElement !== target) target.focus();
+  if (document.visibilityState === "visible") return { success: true, visible: true };
+
+  const { key, code, windowsVirtualKeyCode: keyCode, modifiers, text } = params;
+  const init = {
+    key, code, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true,
+    altKey: !!(modifiers & 1), ctrlKey: !!(modifiers & 2), metaKey: !!(modifiers & 4), shiftKey: !!(modifiers & 8),
+  };
+  const charCode = text ? text.charCodeAt(0) : 0;
+  let go = target.dispatchEvent(new KeyboardEvent("keydown", init));
+  if (go && text) go = target.dispatchEvent(new KeyboardEvent("keypress", { ...init, keyCode: charCode, which: charCode, charCode }));
+  if (go) {
+    const tag = target.tagName;
+    const field = tag === "INPUT" || tag === "TEXTAREA";
+    const form = field && target.form;
+    const searchBox = form && (form.getAttribute("role") === "search" || target.type === "search" || target.enterKeyHint === "search");
+    if (params.commands) {
+      if (field) target.select(); else document.execCommand("selectAll");
+    } else if (key === "Enter" && !(modifiers & 7)) {
+      if (form && (tag === "INPUT" || searchBox)) {
+        const button = [...form.elements].find(e => (e.tagName === "BUTTON" && e.type === "submit") || (e.tagName === "INPUT" && /^(submit|image)$/.test(e.type)));
+        if (button) button.click(); else form.requestSubmit();
+      } else if (tag === "TEXTAREA") document.execCommand("insertText", false, "\n");
+      else if (target.isContentEditable) document.execCommand("insertParagraph");
+      else if (tag === "BUTTON" || tag === "A") target.click();
+    } else if (text) {
+      if (field || target.isContentEditable) document.execCommand("insertText", false, text);
+    } else if (key === "Backspace" || key === "Delete") {
+      if (field || target.isContentEditable) document.execCommand(key === "Delete" ? "forwardDelete" : "delete");
+    }
+  }
+  target.dispatchEvent(new KeyboardEvent("keyup", init));
+  return { success: true };
+}
+
 async function toolKeyboard({ key, selector, tabId, modifiers = [] }) {
   if (!key) throw new Error("Key is required");
   const tab = await getTabById(tabId);
+  const params = keyEventParams(key, modifiers);
   const result = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    func: (sel, k, mods) => {
-      const target = sel ? document.querySelector(sel) : document.activeElement;
-      if (sel && !target) return { success: false, error: `Element not found: ${sel}. Call browser_snapshot to find the correct selector.` };
-      const opts = {
-        key: k, bubbles: true, cancelable: true,
-        ctrlKey: mods.includes("ctrl"),
-        shiftKey: mods.includes("shift"),
-        altKey: mods.includes("alt"),
-        metaKey: mods.includes("meta"),
-      };
-      target.dispatchEvent(new KeyboardEvent("keydown", opts));
-      target.dispatchEvent(new KeyboardEvent("keypress", opts));
-      target.dispatchEvent(new KeyboardEvent("keyup", opts));
-      return { success: true };
-    },
-    args: [selector || null, key, modifiers]
+    target: { tabId: tab.id }, func: pressKeyInPage, args: [selector || null, params],
   });
-  if (!result[0]?.result?.success) throw new Error(result[0]?.result?.error || "Keyboard event failed");
-  return `Key "${key}"${modifiers.length ? ` (${modifiers.join("+")})` : ""} sent${selector ? ` to ${selector}` : ""}`;
+  const outcome = result?.[0]?.result;
+  if (outcome && !outcome.success) throw new Error(outcome.error || "Keyboard event failed");
+  if (outcome?.visible) {
+    await _withDebugger(tab.id, async (target) => {
+      await cdpSend(target, "Emulation.setFocusEmulationEnabled", { enabled: true }); // the window may not have focus
+      const { text, commands, ...up } = params;
+      const down = { type: text ? "keyDown" : "rawKeyDown", ...up, ...(text && { text, unmodifiedText: text }), ...(commands && { commands }) };
+      // The key may open a dialog or leave the page, and then Chrome may never answer.
+      const settle = p => Promise.race([p, new Promise(r => setTimeout(r, 3000))]);
+      await settle(cdpSend(target, "Input.dispatchKeyEvent", down));
+      await settle(cdpSend(target, "Input.dispatchKeyEvent", { type: "keyUp", ...up }).catch(() => {}));
+    });
+  }
+  return `Key "${key}"${modifiers.length ? ` (${modifiers.join("+")})` : ""} sent${selector ? ` to ${selector}` : ""}` +
+    (key === "Enter" ? ". If the page does not change within 2 s, it was still loading: type and press Enter once more." : "");
 }
 
 // ============================================================================

@@ -18,10 +18,11 @@ function stub(overrides = {}) {
 }
 
 /** Run background.js against fake tabs and cookies. */
-function loadExtension({ tabs, cookies = [], customBlocklist = [] }) {
+function loadExtension({ tabs, cookies = [], customBlocklist = [], scripting = stub() }) {
   const removed = [];
   const captured = [];
   const sent = [];
+  const commands = [];
   let nextId = 900;
   const chrome = stub({
     runtime: stub({ lastError: undefined, connectNative: () => stub({ postMessage: m => sent.push(m) }) }),
@@ -29,6 +30,7 @@ function loadExtension({ tabs, cookies = [], customBlocklist = [] }) {
       local: stub({ get: async () => ({ customBlocklist }) }),
       session: stub({ get: async () => ({ savedAgentWindowId: 1, agentWindowIds: [1] }), set: async () => {} }),
     }),
+    scripting,
     windows: stub({ get: async (id) => ({ id }) }),
     tabs: stub({
       get: async (id) => {
@@ -50,7 +52,7 @@ function loadExtension({ tabs, cookies = [], customBlocklist = [] }) {
     debugger: stub({
       attach: (_t, _v, cb) => cb(),
       detach: (_t, cb) => cb?.(),
-      sendCommand: (_t, method, _p, cb) => cb(method.endsWith("Cookies") ? { cookies } : {}),
+      sendCommand: (_t, method, p, cb) => (commands.push({ method, ...p }), cb)(method.endsWith("Cookies") ? { cookies } : {}),
     }),
   });
   const context = vm.createContext({
@@ -60,7 +62,7 @@ function loadExtension({ tabs, cookies = [], customBlocklist = [] }) {
   vm.runInContext(SOURCE, context);
   vm.runInContext("nativePort = { postMessage: m => __sent(m) }", Object.assign(context, { __sent: m => sent.push(m) }));
   return {
-    removed, captured,
+    removed, captured, commands,
     async call(tool, args) {
       context.__request = { id: 1, tool, args };
       await vm.runInContext("handleToolRequest(__request)", context);
@@ -125,4 +127,61 @@ test("new_tab neither reuses nor closes another session's blank tab", async () =
   const mixed = loadExtension({ tabs: [blank(5), blank(6)] });
   await mixed.call("new_tab", { protectedTabIds: [5] });
   assert.deepEqual(mixed.removed, [6]);
+});
+
+test("keyboard sends real key input to visible tabs", async () => {
+  const ext = loadExtension({ tabs: [ok], scripting: { executeScript: async () => [{ result: { success: true, visible: true } }] } });
+  const keys = () => ext.commands.splice(0).filter(c => c.method === "Input.dispatchKeyEvent");
+  await ext.call("keyboard", { tabId: 1, key: "Enter" });
+  const [down, up] = keys();
+  assert.equal(down.type, "keyDown");
+  assert.equal(down.text, "\r");
+  assert.equal(down.windowsVirtualKeyCode, 13);
+  assert.equal(up.type, "keyUp");
+  await ext.call("keyboard", { tabId: 1, key: "a", modifiers: ["ctrl"] });
+  const [all] = keys();
+  assert.deepEqual([all.type, all.modifiers, all.text, [...all.commands]], ["rawKeyDown", 2, undefined, ["selectAll"]]);
+});
+
+test("keyboard Enter submits the form in a hidden tab, unless the page handles the key", async () => {
+  for (const prevented of [false, true]) {
+    let clicks = 0;
+    const events = [];
+    const button = { tagName: "BUTTON", type: "submit", click: () => clicks++ };
+    const input = {
+      tagName: "INPUT", form: { getAttribute: () => null, elements: [button] }, focus() {},
+      dispatchEvent: (e) => { events.push(`${e.type}:${e.keyCode}`); return !(prevented && e.type === "keydown"); },
+    };
+    const page = vm.createContext({
+      document: { visibilityState: "hidden", activeElement: input, querySelector: () => input },
+      KeyboardEvent: class { constructor(type, init) { Object.assign(this, init, { type }); } },
+    });
+    const executeScript = async ({ func, args }) =>
+      [{ result: vm.runInContext(`(${func})(...${JSON.stringify(args)})`, page) }];
+    const ext = loadExtension({ tabs: [ok], scripting: { executeScript } });
+    await ext.call("keyboard", { tabId: 1, key: "Enter", selector: "#q" });
+    assert.equal(clicks, prevented ? 0 : 1);
+    assert.deepEqual(events, prevented ? ["keydown:13", "keyup:13"] : ["keydown:13", "keypress:13", "keyup:13"]);
+    assert.ok(!ext.commands.some(c => c.method === "Input.dispatchKeyEvent"));
+  }
+});
+
+test("snapshot lists a text field however deep it is", async () => {
+  const el = (tagName, children = []) => {
+    const e = { tagName, children, id: "", innerText: "", getAttribute: () => null, setAttribute() {}, getBoundingClientRect: () => ({ width: 9, height: 9 }) };
+    for (const c of children) c.parentElement = e;
+    return e;
+  };
+  const input = Object.assign(el("INPUT"), { id: "q", type: "text", value: "" });
+  let body = el("DIV", [input, el("A")]);
+  for (let i = 0; i < 15; i++) body = el("DIV", [body]);
+  const page = vm.createContext({
+    document: { body, title: "t", querySelectorAll: (s) => s.startsWith("input") ? [input] : [] },
+    CSS: { escape: x => x },
+  });
+  vm.runInContext("window = { location: { href: 'https://example.com/' }, getComputedStyle: () => ({}) }", page);
+  const executeScript = async ({ func }) => [{ result: vm.runInContext(`(${func})()`, page) }];
+  const ext = loadExtension({ tabs: [ok], scripting: { executeScript } });
+  const { nodes } = JSON.parse(await ext.call("snapshot", { tabId: 1 }));
+  assert.deepEqual(nodes.map(n => n.selector), ["#q"]);
 });

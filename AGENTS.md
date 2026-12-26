@@ -16,12 +16,21 @@ browser_read(tabId, cursor) → the next batch of comments or results
 Many page loads at once look like a bot, and the site then blocks **the user**, not just you. Go through a site the way a person would:
 
 ```
-browser_open_tab("https://www.google.com/search?q=first+query")
-browser_read                       ← finish reading before moving on
-browser_wait(ms=2000)              ← 1000–3000 ms between page loads on the same site
-browser_navigate("https://www.google.com/search?q=second+query")   ← same tab
+browser_open_tab("https://www.google.com/")
+browser_snapshot                                      ← find the search box
+browser_type(selector, "first query", clear=true)
+browser_keyboard(key="Enter", selector)
+browser_wait(ms=2000)                                 ← let the results load
+browser_read                                          ← finish reading before moving on
+browser_wait(ms=2000)                                 ← 1000–3000 ms between page loads on the same site
+browser_type(selector, "second query", clear=true)    ← same tab, box on the results page
+browser_keyboard(key="Enter", selector)
+browser_wait(ms=2000)
 browser_read
 ```
+
+- **Search with the site's own search box, not a URL you built.** Loading `/search?q=…` addresses directly looks like a bot. This goes for every site: Google, YouTube, shops, forums. If the selector no longer matches on the results page, take a new snapshot. If Enter changes nothing, the page was still loading: wait 2 seconds, then type and press Enter once more.
+- Use a search URL only if the user gave it or the site has no working search box. Links the page itself offers (`next.url`, result links) are fine to navigate to.
 
 - The same goes for forum threads, articles and result pages: read one, wait at least 1 second, then navigate the same tab to the next.
 - Never open several pages of one site at once: no `browser_open_batch`, no parallel calls, no subagents sharing one site.
